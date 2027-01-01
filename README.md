@@ -11,9 +11,15 @@ from OpenStreetMap data.
 `R` unstick · `Tab` vehicles · `H`/`Esc` controls. Helicopters: `Space` up, `Shift`/`C` down.
 
 ## Destruction
-Each wall bay is a support with 12 HP. Machine guns cannot finish one off;
-25/30 mm cannons do 2, rockets 8, 120 mm shells 12, Hellfires 20. A floor fails when
-it has lost over 55% of its supports, or over 30% concentrated on one side.
+Walls, windows and street objects have materials (`src/materials.js`).
+
+| Weapon | Glass | Wood | Brick, street steel | Concrete, steel frame |
+|---|---|---|---|---|
+| 7.62 mm | yes | yes | no | no |
+| .50 cal, 40 mm | yes | yes | yes | no |
+| 25/30 mm and heavier | yes | yes | yes | yes |
+
+A floor fails when it has lost over 55% of its wall sections, or over 30% concentrated on one side.
 
 ## Police and military
 Witnesses who see the chaos stop to phone 911. Once a call gets through, police

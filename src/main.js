@@ -96,8 +96,8 @@ class Player {
       const hit = world.collide(probe, this.radius, 1.5);
       if (!hit) continue;
       const force = Math.abs(this.speed) * s.mass;
-      if (hit.b && force > 120) { // ramming
-        world.damage(new V(hit.x, 2, hit.z), 2 + force / 400, force > 500 ? 12 : 5);
+      if (hit.b && force > (hit.b.mat === 'wood' ? 60 : hit.b.mat === 'brick' ? 120 : 280)) { // ramming
+        world.damage(new V(hit.x, 2, hit.z), { radius: 2 + force / 400, pen: force > 500 ? 4 : 3, dmg: force / 12 });
         fx.dust(hit.x, 2, hit.z, 3, 3); shake = Math.max(shake, 0.3); sound('boom', 60);
         this.speed *= 0.55;
       } else this.speed *= 0.9;
@@ -118,6 +118,7 @@ class Player {
       if (Math.hypot(p.pos.x - this.pos.x, p.pos.z - this.pos.z) < this.radius + 0.4)
         peds.ragdoll(p, Math.sin(this.yaw) * this.speed * 0.9, 3, Math.cos(this.yaw) * this.speed * 0.9);
     }
+    world.props.ram(this.pos, this.radius, this.speed, this.yaw);
     for (const w of this.model.wheels) w.pivot.rotation.x += this.speed * dt / w.r;
     setEngine(true, 35 + Math.abs(this.speed) * 3, 0.16);
   }
@@ -194,7 +195,7 @@ class Player {
 // ---------- combat ----------
 function trace(o, d, max, pad) {
   let best = world.raycast(o, d, max);
-  for (const h of [peds.raycast(o, d, best ? best.t : max, pad), traffic.raycast(o, d, best ? best.t : max), response.raycast(o, d, best ? best.t : max, pad)])
+  for (const h of [world.props.raycast(o, d, best ? best.t : max), peds.raycast(o, d, best ? best.t : max, pad), traffic.raycast(o, d, best ? best.t : max), response.raycast(o, d, best ? best.t : max, pad)])
     if (h && (!best || h.t < best.t)) best = h;
   return best;
 }
@@ -215,20 +216,23 @@ function hitscan(w, from, dir) {
   if (!h) return;
   const p = h.point;
   scare(p.x, p.z, 30);
-  if (h.unit) { response.hurt(h.unit, w.car, w.power); fx.sparks(p.x, p.y, p.z, 4); }
+  if (h.part) { world.props.hit(h.part, w, dir); fx.sparks(p.x, p.y, p.z, 2); }
+  else if (h.unit) { response.hurt(h.unit, w.car, w.power); fx.sparks(p.x, p.y, p.z, 4); }
   else if (h.ped) (response.forces.list.includes(h.ped) ? response.forces : peds).ragdoll(h.ped, dir.x * 7, 2.5, dir.z * 7);
   else if (h.car) { traffic.shoot(h.car, w.car); fx.sparks(p.x, p.y, p.z, 5); }
   else {
     fx.sparks(p.x, p.y, p.z, 3);
     if (Math.random() < 0.3) fx.dust(p.x, p.y, p.z, 0.8, 1);
-    if ((h.b || h.special) && Math.random() < (w.chance ?? 1)) world.damage(p, w.radius, w.power);
+    if (h.b) world.strike(h, w);
   }
 }
 
-function explode(p, radius, power, hostile = false) {
+function explode(p, w, hostile = false) {
+  const { radius, power } = w;
   if (!hostile) response.blast(p, radius, power);
   fx.explosion(p.x, Math.max(p.y, 1), p.z, radius * 0.75);
-  world.damage(p, radius, power);
+  // enemy weapons list their damage to walls separately from damage to the player
+  world.damage(p, { radius, pen: w.pen, dmg: w.wall ?? w.dmg });
   peds.blast(p.x, p.y, p.z, radius);
   traffic.blast(p.x, p.y, p.z, radius);
   scare(p.x, p.z, 70 + radius * 10);
@@ -264,7 +268,7 @@ function updateShells(dt) {
       s.dead = true; scene.remove(s.mesh); s.mesh.geometry.dispose(); s.mesh.material.dispose();
       const p = struck !== null ? s.pos.clone().addScaledVector(dir, struck) : h ? h.point : s.pos.clone();
       p.y = Math.max(p.y, 0.3);
-      explode(p, w.radius, w.power, s.hostile);
+      explode(p, w, s.hostile);
       if (struck !== null) player.damage(w.dmg, true);
       continue;
     }
@@ -481,7 +485,7 @@ async function load() {
   const roads = world.roads = new Roads(data);
   peds = new Pedestrians(scene, world, roads, fx);
   traffic = new Traffic(scene, world, roads, fx);
-  response = new Response(scene, world, roads, fx, peds, { canada: city.canada, notify, fireShell, explode: (p, r, w) => explode(p, r, w, true) });
+  response = new Response(scene, world, roads, fx, peds, { canada: city.canada, notify, fireShell, explode: (p, w) => explode(p, w, true) });
   world.onCollapse = b => { scare(b.cx, b.cz, 160); sound('collapse', player ? player.pos.distanceTo(new V(b.cx, 0, b.cz)) : 0); peds.blast(b.cx, 1, b.cz, Math.min(b.x1 - b.x0, b.z1 - b.z0) / 2 + 2); traffic.blast(b.cx, 1, b.cz, Math.min(b.x1 - b.x0, b.z1 - b.z0) / 2 + 2); };
   world.onImpact = (p, r) => { peds.blast(p.x, p.y, p.z, r); traffic.blast(p.x, p.y, p.z, r); };
   traffic.onExplode = c => { peds.blast(c.pos.x, 1, c.pos.z, 4); peds.scare(c.pos.x, c.pos.z, 60); if (player) sound('boom', player.pos.distanceTo(c.pos)); };

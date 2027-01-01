@@ -18,9 +18,9 @@ const TYPES = {
   cruiser: { hp: 40, speed: 24, range: 30, armor: 0, crew: 2, heat: 30 },
   swat: { hp: 110, speed: 20, range: 35, armor: 1, crew: 4, heat: 45 },
   jltv: { hp: 160, speed: 22, range: 70, armor: 1, crew: 3, heat: 60, gun: { reload: 0.16, dmg: 7, hit: 0.5, sound: 'hmg' } },
-  lav: { hp: 280, speed: 18, range: 120, armor: 2, crew: 4, heat: 100, gun: { reload: 0.45, shell: 300, radius: 2.6, power: 2, dmg: 26, sound: 'auto' } },
-  tank: { hp: 520, speed: 13, range: 170, armor: 8, crew: 0, heat: 180, gun: { reload: 5.5, shell: 260, radius: 7, power: 12, dmg: 150, sound: 'cannon' } },
-  heli: { hp: 170, speed: 40, range: 150, armor: 1, crew: 0, heat: 150, gun: { reload: 0.14, dmg: 6, hit: 0.4, sound: 'auto' }, rocket: { reload: 6, shell: 130, radius: 5, power: 8, dmg: 60, sound: 'rocket', trail: true } },
+  lav: { hp: 280, speed: 18, range: 120, armor: 2, crew: 4, heat: 100, gun: { reload: 0.45, shell: 300, radius: 2.6, power: 2, pen: 3, dmg: 26, wall: 8, sound: 'auto' } },
+  tank: { hp: 520, speed: 13, range: 170, armor: 8, crew: 0, heat: 180, gun: { reload: 5.5, shell: 260, radius: 7, power: 12, pen: 5, dmg: 150, wall: 80, sound: 'cannon' } },
+  heli: { hp: 170, speed: 40, range: 150, armor: 1, crew: 0, heat: 150, gun: { reload: 0.14, dmg: 6, hit: 0.4, sound: 'auto' }, rocket: { reload: 6, shell: 130, radius: 5, power: 8, pen: 4, dmg: 60, wall: 30, sound: 'rocket', trail: true } },
 };
 
 function policeCar(swat) {
@@ -230,7 +230,7 @@ export class Response {
         } else if ((p.cool -= dt) <= 0 && p.seen) {
           const from = eye.clone(); from.x += Math.sin(face) * 0.7; from.z += Math.cos(face) * 0.7;
           // some soldiers carry anti-tank launchers
-          if (p.soldier && this.level >= 4 && Math.random() < 0.06) { p.cool = 7; this.launch(from, player, { shell: 110, radius: 4, power: 8, dmg: 70, sound: 'rocket', trail: true }); }
+          if (p.soldier && this.level >= 4 && Math.random() < 0.06) { p.cool = 7; this.launch(from, player, { shell: 110, radius: 4, power: 8, pen: 4, dmg: 70, wall: 30, sound: 'rocket', trail: true }); }
           else { p.cool = p.soldier ? rand(0.2, 0.6) : rand(0.6, 1.3); this.shoot(from, player, p.soldier ? 3 : 2, p.soldier ? 0.5 : 0.4, p.soldier ? 'mg' : 'thump'); }
         }
         f.pose(p);
@@ -264,7 +264,7 @@ export class Response {
           u.vel.y -= 14 * dt; u.pos.addScaledVector(u.vel, dt);
           u.model.group.position.copy(u.pos); u.model.group.rotation.y += dt * 5;
           if (u.pos.y <= 0 || this.world.buildingAt(u.pos.x, u.pos.z, u.pos.y)) {
-            this.opts.explode(u.pos.clone(), 7, 8);
+            this.opts.explode(u.pos.clone(), { radius: 7, power: 8, pen: 4, dmg: 30 });
             u.pos.y = 0; u.model.group.position.y = 0.8; u.model.group.rotation.z = 0.7; this.fx.fireAt(u.pos.x, 1, u.pos.z);
           }
         }

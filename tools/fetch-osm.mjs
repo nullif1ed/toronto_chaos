@@ -24,6 +24,7 @@ const query = `[out:json][timeout:180];(
  way["building"](${b}); relation["building"](${b}); way["building:part"](${b});
  way["highway"](${b}); way["railway"="rail"](${b});
  way["leisure"~"park|garden"](${b}); way["natural"="water"](${b}); way["natural"="coastline"](${b});
+ node["highway"="bus_stop"](${b});
 );out tags geom;
 rel["natural"="water"](${b})->.w; way(r.w)(${b}); out tags geom qt;`;
 
@@ -51,13 +52,14 @@ const inside = (x, z, p) => { let c = false; for (let i = 0, j = p.length - 1; i
 const centroid = p => p.reduce((a, q) => [a[0] + q[0] / p.length, a[1] + q[1] / p.length], [0, 0]);
 const ring = g => { const p = g.map(proj); const f = p[0], l = p[p.length - 1]; if (f[0] === l[0] && f[1] === l[1]) p.pop(); return p; };
 
-const seen = new Set(), outlines = [], parts = [], roads = [], rails = [], parks = [], water = [], shore = [];
+const seen = new Set(), outlines = [], parts = [], roads = [], rails = [], parks = [], water = [], shore = [], stops = [];
 for (const el of json.elements) {
   const t = el.tags || {};
   // The second output block holds the untagged member ways that form the lake shore.
   const key = el.type + el.id;
   if (seen.has(key)) { continue; }
   seen.add(key);
+  if (el.type === 'node') { stops.push(proj(el)); continue; }
   const geoms = el.type === 'way' ? [el.geometry] : (el.members || []).filter(m => m.role === 'outer').map(m => m.geometry);
   for (const g of geoms) {
     if (!g || g.length < 2) continue;
@@ -94,9 +96,9 @@ const closed = l => l.length > 3 && l[0][0] === l.at(-1)[0] && l[0][1] === l.at(
 const ponds = [...water, ...shore].filter(closed).map(l => l.slice(0, -1));
 const half = [Math.round((E - W) / 2 * MX), Math.round((N - S) / 2 * MZ)];
 const wet = [...ponds, ...flood(shore.filter(l => !closed(l)))];
-const out = { attribution: '© OpenStreetMap contributors (ODbL)', bbox: BBOX, origin: [LAT0, LON0], half, buildings, roads, rails, parks, water: wet };
+const out = { attribution: '© OpenStreetMap contributors (ODbL)', bbox: BBOX, origin: [LAT0, LON0], half, buildings, roads, rails, parks, water: wet, stops };
 writeFileSync(new URL(`../data/${city}.json`, import.meta.url), JSON.stringify(out));
-console.log(city, { buildings: buildings.length, roads: roads.length, water: wet.length });
+console.log(city, { stops: stops.length, buildings: buildings.length, roads: roads.length, water: wet.length });
 
 function flood(lines) {
   if (!lines.length) return [];
