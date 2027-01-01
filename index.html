@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Toronto Chaos</title>
+<link rel="stylesheet" href="css/style.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="loading">Building the city…</div>
+
+<div id="menu" class="screen" hidden>
+  <div class="panel">
+    <h1>TORONTO <em>CHAOS</em></h1>
+    <p>Pick a city and a vehicle, then deploy. Needs a keyboard and mouse.</p>
+    <h3>City</h3>
+    <div id="cities"></div>
+    <h3>Vehicle</h3>
+    <div id="vehicles"></div>
+    <div class="row">
+      <button id="deploy" class="big" disabled>Deploy</button>
+      <button id="openHelp" class="big alt">Controls</button>
+    </div>
+    <p class="credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL). Fictional game; not affiliated with any armed force.</p>
+  </div>
+</div>
+
+<div id="help" class="screen" hidden>
+  <div class="panel">
+    <h2>Controls</h2>
+    <div class="cols">
+      <table>
+        <tr><th colspan="2">All vehicles</th></tr>
+        <tr><td><kbd>Mouse</kbd></td><td>Aim</td></tr>
+        <tr><td><kbd>Left click</kbd></td><td>Main weapon (hold)</td></tr>
+        <tr><td><kbd>Right click</kbd></td><td>Second weapon (hold)</td></tr>
+        <tr><td><kbd>F</kbd></td><td>Third weapon (hold)</td></tr>
+        <tr><td><kbd>Z</kbd></td><td>Zoom (hold)</td></tr>
+        <tr><td><kbd>V</kbd></td><td>Gunner view / chase view</td></tr>
+        <tr><td><kbd>Wheel</kbd></td><td>Camera distance</td></tr>
+        <tr><td><kbd>R</kbd></td><td>Move to nearest road (if stuck)</td></tr>
+        <tr><td><kbd>Tab</kbd> / <kbd>M</kbd></td><td>Change vehicle</td></tr>
+        <tr><td><kbd>H</kbd> / <kbd>Esc</kbd></td><td>This screen (pauses)</td></tr>
+      </table>
+      <div>
+        <table>
+          <tr><th colspan="2">Ground vehicles</th></tr>
+          <tr><td><kbd>W</kbd> <kbd>S</kbd></td><td>Drive forward / reverse</td></tr>
+          <tr><td><kbd>A</kbd> <kbd>D</kbd></td><td>Steer (tanks can turn on the spot)</td></tr>
+          <tr><td><kbd>Space</kbd></td><td>Brake</td></tr>
+          <tr><td><kbd>Shift</kbd></td><td>Boost</td></tr>
+        </table>
+        <table>
+          <tr><th colspan="2">Helicopters</th></tr>
+          <tr><td><kbd>W</kbd> <kbd>S</kbd></td><td>Fly forward / back</td></tr>
+          <tr><td><kbd>A</kbd> <kbd>D</kbd></td><td>Strafe left / right</td></tr>
+          <tr><td><kbd>Space</kbd></td><td>Climb</td></tr>
+          <tr><td><kbd>Shift</kbd> / <kbd>C</kbd></td><td>Descend</td></tr>
+          <tr><td><kbd>Mouse</kbd></td><td>Turn and aim; missiles follow the crosshair</td></tr>
+        </table>
+      </div>
+    </div>
+    <p><b>The response:</b> witnesses phone 911 (stop them and no one comes, for now). Police arrive first, then tactical units, the army, tanks and helicopters as the damage grows (★). Your health bar repairs after 15 quiet seconds, and the response stands down after 40.</p>
+    <p>Tip: a building falls only when you destroy enough of the supports on one floor. Cut most of one side and it tips that way. The main gun and missiles do this quickly, autocannons slowly; machine guns cannot.</p>
+    <div class="row">
+      <button id="closeHelp" class="big">Back</button>
+      <button id="restart" class="big alt">Rebuild the city</button>
+    </div>
+  </div>
+</div>
+
+<div id="dead" class="screen" hidden>
+  <div class="panel">
+    <h2>Vehicle destroyed</h2>
+    <p id="deadStats"></p>
+    <div class="row"><button id="respawn" class="big">Choose a new vehicle</button></div>
+  </div>
+</div>
+
+<div id="hud" hidden>
+  <div id="hurt"></div>
+  <div id="wanted"></div>
+  <div id="toast"></div>
+  <div id="crosshair"></div>
+  <div id="barrel"></div>
+  <div id="stats"></div>
+  <canvas id="map" width="200" height="200"></canvas>
+  <div id="status"><b id="vname"></b><div id="health"><div id="hp"></div></div><span id="speed"></span><div id="weapons"></div></div>
+  <div id="hint"><kbd>H</kbd> controls · <kbd>Tab</kbd> vehicles</div>
+</div>
+
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
