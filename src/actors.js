@@ -228,6 +228,7 @@ export class Traffic {
   start(x, z) { for (const c of this.list) this.spawn(c, x, z, 25); }
   spawn(c, x, z, min = 150) {
     const e = this.roads.near(this.roads.edges, x, z, min, 320) || pick(this.roads.edges);
+    this.glass.setColorAt(c.i, color.set(0x2b3a48)); this.glass.instanceColor.needsUpdate = true;
     c.edge = e; c.t = Math.random(); c.speed = 0; c.cruise = rand(8, 13); c.panic = 0; c.wreck = false; c.hp = 40; c.timer = 0;
     this.place(c); c.yaw = Math.atan2(e.dx, e.dz); c.rot.set(0, c.yaw, 0); c.v.set(0, 0, 0); c.pos.copy(c.target);
     const streetcar = Math.random() < 0.06;
@@ -263,7 +264,11 @@ export class Traffic {
       if (c.hp <= 0) this.destroy(c, dx / (d || 1) * f, f * 0.7, dz / (d || 1) * f);
     }
   }
-  shoot(c, dmg) { if (!c.wreck && (c.hp -= dmg) <= 0) this.destroy(c, 0, 5, 0); }
+  shoot(c, dmg) {
+    // the first round through a car takes out its windows
+    this.glass.setColorAt(c.i, color.set(0x0c0f12)); this.glass.instanceColor.needsUpdate = true;
+    if (!c.wreck && (c.hp -= dmg) <= 0) this.destroy(c, 0, 5, 0);
+  }
   raycast(o, d, max) {
     let best = max, hit = null;
     for (const c of this.list) {

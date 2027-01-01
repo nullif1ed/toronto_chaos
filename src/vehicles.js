@@ -1,18 +1,18 @@
 import * as THREE from '../vendor/three.module.min.js';
 
-// reload in seconds, spread in radians, blast radius and power against wall
-// supports (12 HP each). Machine guns (power 1) can never destroy one alone.
+// reload in seconds, spread in radians, blast radius. pen and dmg act on the
+// materials in materials.js; power is used against response vehicle armour.
 export const WEAPONS = {
-  cannon120: { name: '120 mm main gun', reload: 3.2, shell: 320, radius: 8, power: 12, flash: 5, sound: 'cannon', recoil: 1 },
-  autocannon25: { name: '25 mm autocannon', reload: 0.3, shell: 420, radius: 2.6, power: 2, flash: 2.2, sound: 'auto', recoil: 0.25 },
-  chain30: { name: '30 mm chain gun', reload: 0.11, shell: 380, radius: 2.6, power: 2, flash: 1.6, sound: 'auto', spread: 0.01 },
-  grenade40: { name: '40 mm grenade launcher', reload: 0.35, shell: 110, drop: 9, radius: 3.5, power: 2, flash: 1, sound: 'thump', spread: 0.012 },
-  hmg: { name: '.50 cal M2 heavy MG', reload: 0.12, radius: 0.9, power: 1, car: 9, flash: 1.3, sound: 'hmg', spread: 0.006 },
-  mg: { name: '7.62 mm machine gun', reload: 0.075, radius: 0.6, power: 1, car: 4, flash: 0.9, sound: 'mg', spread: 0.009, chance: 0.6 },
-  minigun: { name: '7.62 mm M134 minigun', reload: 0.025, radius: 0.8, power: 1, car: 3, flash: 1, sound: 'mini', spread: 0.015, chance: 0.5 },
-  rockets: { name: '70 mm Hydra rockets', reload: 0.16, ammo: 14, refill: 5, shell: 190, radius: 6, power: 8, flash: 1.5, sound: 'rocket', spread: 0.015, trail: true },
-  missile: { name: 'Hellfire missile', reload: 2.5, shell: 160, radius: 11, power: 20, flash: 2, sound: 'rocket', trail: true, guided: true },
-  tow: { name: 'TOW anti-tank missile', reload: 4, shell: 150, radius: 9, power: 14, flash: 2, sound: 'rocket', trail: true, guided: true },
+  cannon120: { name: '120 mm main gun', reload: 3.2, shell: 320, radius: 8, pen: 5, dmg: 80, power: 12, flash: 5, sound: 'cannon', recoil: 1 },
+  autocannon25: { name: '25 mm autocannon', reload: 0.3, shell: 420, radius: 2.6, pen: 3, dmg: 8, power: 2, flash: 2.2, sound: 'auto', recoil: 0.25 },
+  chain30: { name: '30 mm chain gun', reload: 0.11, shell: 380, radius: 2.6, pen: 3, dmg: 8, power: 2, flash: 1.6, sound: 'auto', spread: 0.01 },
+  grenade40: { name: '40 mm grenade launcher', reload: 0.35, shell: 110, drop: 9, radius: 3.5, pen: 2, dmg: 10, power: 2, flash: 1, sound: 'thump', spread: 0.012 },
+  hmg: { name: '.50 cal M2 heavy MG', reload: 0.12, radius: 0.9, pen: 2, dmg: 2.5, power: 1, car: 9, flash: 1.3, sound: 'hmg', spread: 0.006 },
+  mg: { name: '7.62 mm machine gun', reload: 0.075, radius: 0.6, pen: 1, dmg: 1, power: 1, car: 4, flash: 0.9, sound: 'mg', spread: 0.009 },
+  minigun: { name: '7.62 mm M134 minigun', reload: 0.025, radius: 0.8, pen: 1, dmg: 1, power: 1, car: 3, flash: 1, sound: 'mini', spread: 0.015 },
+  rockets: { name: '70 mm Hydra rockets', reload: 0.16, ammo: 14, refill: 5, shell: 190, radius: 6, pen: 4, dmg: 30, power: 8, flash: 1.5, sound: 'rocket', spread: 0.015, trail: true },
+  missile: { name: 'Hellfire missile', reload: 2.5, shell: 160, radius: 11, pen: 5, dmg: 110, power: 20, flash: 2, sound: 'rocket', trail: true, guided: true },
+  tow: { name: 'TOW anti-tank missile', reload: 4, shell: 150, radius: 9, pen: 5, dmg: 90, power: 14, flash: 2, sound: 'rocket', trail: true, guided: true },
 };
 
 // guns are [left mouse, right mouse, F]

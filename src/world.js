@@ -1,39 +1,72 @@
 import * as THREE from '../vendor/three.module.min.js';
 import { rand, pick, clamp, inPoly, signedArea, closest, Grid } from './util.js';
+import { MATERIALS } from './materials.js';
+import { Props } from './props.js';
 
 const PANEL_W = 5, FLOOR_H = 4, CHUNK = 220;
-// Each wall bay is a structural support. Weapons below HEAVY cannot finish one off.
-const PANEL_HP = 12, HEAVY = 2, SECTORS = 12, SECTOR_HP = 60;
+// Each wall bay is a structural support whose strength depends on its material.
+const SECTORS = 12, SECTOR_HP = 60, STYLES = 5;
+const WOOD_SIDING = 4;
 
-// One texture holds four facade styles side by side: glass, brick, stone, plain.
+// Facade atlas: five styles across (glass, brick, stone, plain, wood siding),
+// intact on the top row and shot-out on the bottom row.
 function facadeAtlas() {
-  const c = document.createElement('canvas'); c.width = 1024; c.height = 256;
+  const c = document.createElement('canvas'); c.width = 256 * STYLES; c.height = 512;
   const g = c.getContext('2d');
-  const noise = (x0, n, a) => { for (let i = 0; i < n; i++) { g.fillStyle = `rgba(${Math.random() < 0.5 ? 0 : 255},${Math.random() < 0.5 ? 0 : 255},128,${a})`; g.fillRect(x0 + rand(0, 254), rand(0, 254), 2, 2); } };
-  const glass = (x, y, w, h) => {
-    const gr = g.createLinearGradient(x, y, x + w, y + h);
-    gr.addColorStop(0, '#8fb0c4'); gr.addColorStop(0.45, '#3d5568'); gr.addColorStop(1, '#22313e');
-    g.fillStyle = gr; g.fillRect(x, y, w, h);
+  const noise = (x0, y0, n, a) => { for (let i = 0; i < n; i++) { g.fillStyle = `rgba(${Math.random() < 0.5 ? 0 : 255},${Math.random() < 0.5 ? 0 : 255},128,${a})`; g.fillRect(x0 + rand(0, 254), y0 + rand(0, 254), 2, 2); } };
+  const pane = (x, y, w, h, broken) => {
+    if (!broken) {
+      const gr = g.createLinearGradient(x, y, x + w, y + h);
+      gr.addColorStop(0, '#8fb0c4'); gr.addColorStop(0.45, '#3d5568'); gr.addColorStop(1, '#22313e');
+      g.fillStyle = gr; g.fillRect(x, y, w, h);
+      return;
+    }
+    g.fillStyle = '#0b0e11'; g.fillRect(x, y, w, h);
+    g.fillStyle = '#9ec4d6'; // shards left in the frame
+    for (let i = 0; i < 12; i++) {
+      const side = i % 4, t = rand(0, 1);
+      const px = side < 2 ? x + t * w : side === 2 ? x : x + w, py = side >= 2 ? y + t * h : side ? y + h : y;
+      g.beginPath(); g.moveTo(px - (side < 2 ? 9 : 0), py - (side >= 2 ? 9 : 0)); g.lineTo(px + (side < 2 ? 9 : 0), py + (side >= 2 ? 9 : 0));
+      g.lineTo(px + (side === 2 ? rand(6, 22) : side === 3 ? -rand(6, 22) : 0), py + (side === 0 ? rand(8, 30) : side === 1 ? -rand(8, 30) : 0)); g.fill();
+    }
   };
-  g.fillStyle = '#c9d2d8'; g.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 3; i++) glass(i * 85 + 4, 6, 80, 196);
-  g.fillStyle = '#5b6a74'; g.fillRect(0, 206, 256, 50);
-  g.fillStyle = '#b4684b'; g.fillRect(256, 0, 256, 256);
-  g.fillStyle = 'rgba(60,30,20,.35)';
-  for (let y = 0; y < 256; y += 16) { g.fillRect(256, y, 256, 2); for (let x = (y / 16) % 2 * 16; x < 256; x += 32) g.fillRect(256 + x, y, 2, 16); }
-  g.fillStyle = '#d8cfbd'; g.fillRect(512, 0, 256, 256);
-  for (const x0 of [256, 512]) for (const dx of [24, 150]) {
-    g.fillStyle = '#eee9df'; g.fillRect(x0 + dx - 6, 44, 94, 156);
-    glass(x0 + dx, 50, 82, 144);
-    g.fillStyle = '#eee9df'; g.fillRect(x0 + dx + 39, 50, 4, 144); g.fillRect(x0 + dx, 108, 82, 4);
+  for (const broken of [false, true]) {
+    const y0 = broken ? 256 : 0;
+    g.save(); g.translate(0, y0);
+    g.fillStyle = '#c9d2d8'; g.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 3; i++) pane(i * 85 + 4, 6, 80, 196, broken);
+    g.fillStyle = '#5b6a74'; g.fillRect(0, 206, 256, 50);
+    g.fillStyle = '#b4684b'; g.fillRect(256, 0, 256, 256);
+    g.fillStyle = 'rgba(60,30,20,.35)';
+    for (let y = 0; y < 256; y += 16) { g.fillRect(256, y, 256, 2); for (let x = (y / 16) % 2 * 16; x < 256; x += 32) g.fillRect(256 + x, y, 2, 16); }
+    g.fillStyle = '#d8cfbd'; g.fillRect(512, 0, 256, 256);
+    g.fillStyle = '#b9b9b6'; g.fillRect(768, 0, 256, 256);
+    g.fillStyle = '#b58a5c'; g.fillRect(1024, 0, 256, 256);
+    g.fillStyle = 'rgba(70,40,15,.45)'; for (let y = 0; y < 256; y += 22) g.fillRect(1024, y, 256, 3);
+    for (const x0 of [256, 512, 1024]) for (const dx of [24, 150]) {
+      g.fillStyle = '#eee9df'; g.fillRect(x0 + dx - 6, 44, 94, 156);
+      pane(x0 + dx, 50, 82, 144, broken);
+      g.fillStyle = '#eee9df'; g.fillRect(x0 + dx + 39, 50, 4, 144); g.fillRect(x0 + dx, 108, 82, 4);
+    }
+    if (broken) for (const x0 of [256, 512, 1024]) for (let i = 0; i < 40; i++) {
+      g.fillStyle = 'rgba(25,18,14,.75)'; g.beginPath(); g.arc(x0 + rand(8, 248), rand(8, 248), rand(2, 7), 0, 7); g.fill();
+    }
+    noise(256, 0, 1500, 0.08); noise(512, 0, 1500, 0.07); noise(768, 0, 3000, 0.1); noise(1024, 0, 1200, 0.07);
+    g.restore();
   }
-  g.fillStyle = '#b9b9b6'; g.fillRect(768, 0, 256, 256);
-  noise(256, 1500, 0.08); noise(512, 1500, 0.07); noise(768, 3000, 0.1);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
   return t;
 }
-const uvRange = style => [style * 0.25 + 0.003, style * 0.25 + 0.247];
+const uvRange = style => [(style + 0.012) / STYLES, (style + 0.988) / STYLES];
+
+// Small houses are timber, towers are steel framed, the rest brick or concrete.
+function classify(src, h, footprint) {
+  if (/wood|timber/.test(src.m) || (h < 13 && (/^(house|detached|semidetached_house|shed|garage|garages|cabin|hut|kiosk|roof)$/.test(src.t) || (footprint < 140 && Math.random() < 0.6)))) return { mat: 'wood', style: WOOD_SIDING };
+  const glassy = h > 45 || /office|commercial|hotel/.test(src.t);
+  const style = /brick/.test(src.m) ? 1 : /glass/.test(src.m) || (glassy && Math.random() < 0.75) ? 0 : h < 16 && Math.random() < 0.6 ? 1 : 2;
+  return { mat: style === 0 || h > 60 ? 'steel' : style === 1 ? 'brick' : 'concrete', style };
+}
 
 export class World {
   constructor(scene, data, fx) {
@@ -49,6 +82,7 @@ export class World {
     this.buildBuildings();
     this.buildTower();
     this.buildTrees();
+    this.props = new Props(scene, this, fx);
   }
 
   flat(rings, color, y, order) {
@@ -127,12 +161,11 @@ export class World {
         edges.push({ a, b, n, first: segs, nx: (b[1] - a[1]) / len, nz: -(b[0] - a[0]) / len, len });
         segs += n;
       }
-      const glassy = h > 45 || /office|commercial|hotel/.test(src.t);
-      const style = /brick/.test(src.m) ? 1 : /glass/.test(src.m) || (glassy && Math.random() < 0.75) ? 0 : h < 16 && Math.random() < 0.6 ? 1 : 2;
-      const tint = new THREE.Color(pick(style === 0 ? [0xffffff, 0xbcd8e8, 0x9fc4b8, 0x8c98a8, 0xd8c7a0]
+      const { mat, style } = classify(src, h, Math.abs(signedArea(p)));
+      const tint = new THREE.Color(pick(style === WOOD_SIDING ? [0xffffff, 0xd8e4d0, 0xcfd8e6, 0xf0d0b0] : style === 0 ? [0xffffff, 0xbcd8e8, 0x9fc4b8, 0x8c98a8, 0xd8c7a0]
         : style === 1 ? [0xffffff, 0xd9a08a, 0xc9b49a] : [0xffffff, 0xe6ded0, 0xc4c4c4, 0xd6c3a5]));
-      const b = { p, cx, cz, h, base, floors, fh, edges, segs, style, tint, name: src.n, dead: false,
-        hp: new Uint8Array(segs * floors).fill(PANEL_HP), alive: new Array(floors).fill(segs),
+      const b = { p, cx, cz, h, base, floors, fh, edges, segs, style, mat, tint, name: src.n, dead: false,
+        hp: new Float32Array(segs * floors).fill(MATERIALS[mat].hp), glazed: new Uint8Array(segs * floors).fill(1), alive: new Array(floors).fill(segs),
         x0: Math.min(...p.map(q => q[0])), x1: Math.max(...p.map(q => q[0])),
         z0: Math.min(...p.map(q => q[1])), z1: Math.max(...p.map(q => q[1])) };
       this.buildings.push(b);
@@ -159,7 +192,8 @@ export class World {
           const ax = e.a[0] + (e.b[0] - e.a[0]) * t0, az = e.a[1] + (e.b[1] - e.a[1]) * t0;
           const bx = e.a[0] + (e.b[0] - e.a[0]) * t1, bz = e.a[1] + (e.b[1] - e.a[1]) * t1;
           const shade = f === 0 ? 0.7 : 1;
-          vert(ax, y0, az, e.nx, 0, e.nz, u0, 0, b.tint, shade); vert(bx, y0, bz, e.nx, 0, e.nz, u1, 0, b.tint, shade);
+          // v 0.5..1 is the intact row of the atlas
+          vert(ax, y0, az, e.nx, 0, e.nz, u0, 0.5, b.tint, shade); vert(bx, y0, bz, e.nx, 0, e.nz, u1, 0.5, b.tint, shade);
           vert(bx, y1, bz, e.nx, 0, e.nz, u1, 1, b.tint, shade); vert(ax, y1, az, e.nx, 0, e.nz, u0, 1, b.tint, shade);
           idx.push(n, n + 2, n + 1, n, n + 3, n + 2);
         }
@@ -171,7 +205,7 @@ export class World {
       b.slabs = [];
       for (let f = 0; f < b.floors; f++) {
         const y = b.base + (f + 1) * b.fh - (f === b.floors - 1 ? 0 : 0.15), n = pos.length / 3;
-        for (const [x, z] of b.p) vert(x, y, z, 0, 1, 0, 0.875 + (x % 8) / 100, 0.5 + (z % 8) / 20, f === b.floors - 1 ? roofCol : slabCol);
+        for (const [x, z] of b.p) vert(x, y, z, 0, 1, 0, (3.4 + (x % 8) / 50) / STYLES, 0.65 + (z % 8) / 40, f === b.floors - 1 ? roofCol : slabCol);
         for (const [i, j, k] of tris) {
           const cr = (b.p[j][0] - b.p[i][0]) * (b.p[k][1] - b.p[i][1]) - (b.p[j][1] - b.p[i][1]) * (b.p[k][0] - b.p[i][0]);
           idx.push(n + i, n + (cr < 0 ? j : k), n + (cr < 0 ? k : j));
@@ -296,8 +330,9 @@ export class World {
         const y = o.y + d.y * t;
         if (y < b.base || y > b.h) continue;
         const f = Math.min(b.floors - 1, Math.floor((y - b.base) / b.fh));
-        if (!b.hp[f * b.segs + e.first + Math.min(e.n - 1, Math.floor(u * e.n))]) continue;
-        best = t; hit = { b };
+        const n = Math.min(e.n - 1, Math.floor(u * e.n));
+        if (!b.hp[f * b.segs + e.first + n]) continue;
+        best = t; hit = { b, e, f, s: n };
       }
       if (d.y < -1e-4) {
         const t = (b.h - o.y) / d.y;
@@ -328,37 +363,72 @@ export class World {
     b.hp[i] = 0; b.alive[f]--; this.panelsBroken++;
     this.zero(b.geo, b.wallStart + i * 4, 4);
     const t = (s + 0.5) / e.n, x = e.a[0] + (e.b[0] - e.a[0]) * t, z = e.a[1] + (e.b[1] - e.a[1]) * t, y = b.base + (f + 0.5) * b.fh;
-    const color = b.style === 0 ? 0x9fc3d6 : b.style === 1 ? 0x9c5941 : 0xb9b0a0;
+    this.shatter(b, f, e, s);
+    const color = MATERIALS[b.mat].debris;
     let dx = e.nx, dz = e.nz;
     if (from) { const l = Math.hypot(x - from.x, z - from.z) || 1; dx = (dx + (x - from.x) / l) / 2; dz = (dz + (z - from.z) / l) / 2; }
     for (let k = 0; k < 3 * debris; k++)
       this.fx.debris.add(x + rand(-2, 2), y + rand(-1.5, 1.5), z + rand(-2, 2), rand(0.4, 1.8), rand(0.15, 0.5), rand(0.4, 1.5),
-        k ? color : 0x77736c, dx * rand(0, 7) + rand(-3, 3), rand(-2, 5), dz * rand(0, 7) + rand(-3, 3));
+        k || b.mat === 'wood' ? color : 0x77736c, dx * rand(0, 7) + rand(-3, 3), rand(-2, 5), dz * rand(0, 7) + rand(-3, 3));
     if (Math.random() < 0.25) this.fx.dust(x, y, z, 3, 1);
   }
 
-  // Break panels within a sphere. power is the damage dealt to each.
-  damage(point, radius, power) {
-    const { x, y, z } = point;
-    const hitList = this.grid.query(x - radius, z - radius, x + radius, z + radius);
+  // Knock the windows out of one wall section, leaving its structure standing.
+  shatter(b, f, e, s) {
+    const i = f * b.segs + e.first + s;
+    if (!b.glazed[i]) return;
+    b.glazed[i] = 0;
+    const uv = b.geo.attributes.uv, start = b.wallStart + i * 4;
+    for (let k = 0; k < 4; k++) uv.setY(start + k, uv.getY(start + k) - 0.5);
+    uv.addUpdateRange(start * 2, 8); uv.needsUpdate = true;
+    if (Math.random() < 0.5) {
+      const t = (s + 0.5) / e.n, x = e.a[0] + (e.b[0] - e.a[0]) * t, z = e.a[1] + (e.b[1] - e.a[1]) * t, y = b.base + (f + 0.5) * b.fh;
+      for (let k = 0; k < 3; k++) this.fx.debris.add(x + rand(-2, 2), y + rand(-1.5, 1.5), z + rand(-2, 2), rand(0.15, 0.5), 0.04, rand(0.15, 0.5), MATERIALS.glass.debris, e.nx * rand(0, 4), rand(-1, 2), e.nz * rand(0, 4));
+    }
+  }
+
+  // A bullet hitting one wall section.
+  strike(hit, w) {
+    const { b, e, f, s } = hit;
+    if (!e) return; // roofs absorb small arms
+    const i = f * b.segs + e.first + s, m = MATERIALS[b.mat];
+    this.shatter(b, f, e, s);
+    if (!b.hp[i] || w.pen < m.pen) return; // ricochets off masonry and steel
+    if (b.hp[i] > w.dmg) { b.hp[i] -= w.dmg; return; }
+    this.breakPanel(b, f, e, s, null);
+    const fail = this.failure(b, f);
+    if (fail) this.collapse(b, f, fail.lean);
+  }
+
+  // Explosive damage: w = { radius, pen, dmg }.
+  damage(point, w) {
+    const { x, y, z } = point, { radius, pen, dmg } = w;
+    // overpressure breaks windows much farther out than it breaks walls
+    const glassRadius = radius > 2 ? radius * 2.2 : radius;
+    const hitList = this.grid.query(x - glassRadius, z - glassRadius, x + glassRadius, z + glassRadius);
     for (const b of hitList) {
-      if (b.dead || y - radius > b.h || y + radius < b.base) continue;
+      if (b.dead || y - glassRadius > b.h || y + glassRadius < b.base) continue;
+      const m = MATERIALS[b.mat];
       let budget = 10; // cap debris per building per blast
-      const f0 = clamp(Math.floor((y - radius - b.base) / b.fh), 0, b.floors - 1), f1 = clamp(Math.floor((y + radius - b.base) / b.fh), 0, b.floors - 1);
+      const floorAt = v => clamp(Math.floor((v - b.base) / b.fh), 0, b.floors - 1);
+      const f0 = floorAt(y - radius), f1 = floorAt(y + radius);
       for (const e of b.edges) {
         const [qx, qz] = closest(x, z, e.a, e.b);
-        if (Math.hypot(qx - x, qz - z) > radius) continue;
+        if (Math.hypot(qx - x, qz - z) > glassRadius) continue;
         for (let s = 0; s < e.n; s++) {
           const t = (s + 0.5) / e.n, px = e.a[0] + (e.b[0] - e.a[0]) * t, pz = e.a[1] + (e.b[1] - e.a[1]) * t;
-          for (let f = f0; f <= f1; f++) {
+          for (let f = floorAt(y - glassRadius); f <= floorAt(y + glassRadius); f++) {
             const dist = Math.hypot(px - x, b.base + (f + 0.5) * b.fh - y, pz - z);
-            if (dist > radius + 1.5) continue;
+            if (dist > glassRadius + 1.5) continue;
+            this.shatter(b, f, e, s);
             const i = f * b.segs + e.first + s;
-            if (!b.hp[i]) continue;
-            const dmg = dist < radius * 0.6 ? power : Math.ceil(power * rand(0.2, 0.7));
-            if (b.hp[i] > dmg) b.hp[i] -= dmg;
-            else if (power < HEAVY) b.hp[i] = 1; // small arms chew the facade but not the frame
-            else this.breakPanel(b, f, e, s, point, budget-- > 0 ? 1 : 0);
+            if (dist > radius + 1.5 || !b.hp[i] || pen < m.pen) continue;
+            const hurt = dist < radius * 0.6 ? dmg : dmg * rand(0.2, 0.6);
+            if (b.hp[i] > hurt) b.hp[i] -= hurt;
+            else {
+              this.breakPanel(b, f, e, s, point, budget-- > 0 ? 1 : 0);
+              if (b.mat === 'wood' && pen >= 2 && Math.random() < 0.15) this.fx.fireAt(px, b.base + f * b.fh + 1, pz, 15);
+            }
           }
         }
       }
@@ -367,7 +437,8 @@ export class World {
         if (fail) { this.collapse(b, f, fail.lean); break; }
       }
     }
-    this.damageTower(point, radius, power);
+    this.damageTower(point, w);
+    this.props.damage(point, w);
     const tr = this.trees; let changed = false;
     if (radius > 2.5 && y < 10) tr.spots.forEach((t, i) => {
       if (!t.dead && Math.hypot(t.x - x, t.z - z) < radius) {
@@ -398,14 +469,14 @@ export class World {
   }
 
   // The CN Tower stands on its base: only heavy hits low down cut into it.
-  damageTower({ x, y, z }, radius, power) {
+  damageTower({ x, y, z }, { radius, pen, dmg }) {
     const t = this.tower;
-    if (!t || t.dead || power < 8 || y > 40 || Math.hypot(x - t.x, z - t.z) > radius + 16) return;
+    if (!t || t.dead || pen < 4 || y > 40 || Math.hypot(x - t.x, z - t.z) > radius + 16) return;
     const hit = Math.floor((Math.atan2(z - t.z, x - t.x) + Math.PI) / (Math.PI * 2) * SECTORS) % SECTORS;
     for (const [k, share] of [[0, 1], [-1, 0.25], [1, 0.25]]) {
       const i = (hit + k + SECTORS) % SECTORS;
       if (t.sectors[i] <= 0) continue;
-      t.sectors[i] -= power * share;
+      t.sectors[i] -= dmg * 0.15 * share;
       if (t.sectors[i] > 0) continue;
       const a = (i + 0.5) / SECTORS * Math.PI * 2 - Math.PI;
       const hole = new THREE.Mesh(new THREE.BoxGeometry(3, 12, 7), new THREE.MeshBasicMaterial({ color: 0x14110f }));
@@ -503,7 +574,7 @@ export class World {
       this.fx.dust(t.x, 5, t.z, 10, 1);
       if (t.falling === Math.PI / 2) for (let s = 10; s < 520; s += 8) {
         const p = new THREE.Vector3(t.x + Math.cos(t.dir) * s, 3, t.z + Math.sin(t.dir) * s);
-        this.damage(p, 12, 20); this.fx.dust(p.x, 3, p.z, 12, 2); this.onImpact?.(p, 14);
+        this.damage(p, { radius: 12, pen: 5, dmg: 110 }); this.fx.dust(p.x, 3, p.z, 12, 2); this.onImpact?.(p, 14);
       }
     }
   }
