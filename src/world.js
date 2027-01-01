@@ -1,0 +1,510 @@
+import * as THREE from '../vendor/three.module.min.js';
+import { rand, pick, clamp, inPoly, signedArea, closest, Grid } from './util.js';
+
+const PANEL_W = 5, FLOOR_H = 4, CHUNK = 220;
+// Each wall bay is a structural support. Weapons below HEAVY cannot finish one off.
+const PANEL_HP = 12, HEAVY = 2, SECTORS = 12, SECTOR_HP = 60;
+
+// One texture holds four facade styles side by side: glass, brick, stone, plain.
+function facadeAtlas() {
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 256;
+  const g = c.getContext('2d');
+  const noise = (x0, n, a) => { for (let i = 0; i < n; i++) { g.fillStyle = `rgba(${Math.random() < 0.5 ? 0 : 255},${Math.random() < 0.5 ? 0 : 255},128,${a})`; g.fillRect(x0 + rand(0, 254), rand(0, 254), 2, 2); } };
+  const glass = (x, y, w, h) => {
+    const gr = g.createLinearGradient(x, y, x + w, y + h);
+    gr.addColorStop(0, '#8fb0c4'); gr.addColorStop(0.45, '#3d5568'); gr.addColorStop(1, '#22313e');
+    g.fillStyle = gr; g.fillRect(x, y, w, h);
+  };
+  g.fillStyle = '#c9d2d8'; g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 3; i++) glass(i * 85 + 4, 6, 80, 196);
+  g.fillStyle = '#5b6a74'; g.fillRect(0, 206, 256, 50);
+  g.fillStyle = '#b4684b'; g.fillRect(256, 0, 256, 256);
+  g.fillStyle = 'rgba(60,30,20,.35)';
+  for (let y = 0; y < 256; y += 16) { g.fillRect(256, y, 256, 2); for (let x = (y / 16) % 2 * 16; x < 256; x += 32) g.fillRect(256 + x, y, 2, 16); }
+  g.fillStyle = '#d8cfbd'; g.fillRect(512, 0, 256, 256);
+  for (const x0 of [256, 512]) for (const dx of [24, 150]) {
+    g.fillStyle = '#eee9df'; g.fillRect(x0 + dx - 6, 44, 94, 156);
+    glass(x0 + dx, 50, 82, 144);
+    g.fillStyle = '#eee9df'; g.fillRect(x0 + dx + 39, 50, 4, 144); g.fillRect(x0 + dx, 108, 82, 4);
+  }
+  g.fillStyle = '#b9b9b6'; g.fillRect(768, 0, 256, 256);
+  noise(256, 1500, 0.08); noise(512, 1500, 0.07); noise(768, 3000, 0.1);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  return t;
+}
+const uvRange = style => [style * 0.25 + 0.003, style * 0.25 + 0.247];
+
+export class World {
+  constructor(scene, data, fx) {
+    this.scene = scene; this.fx = fx; this.data = data;
+    this.grid = new Grid(25);
+    this.buildings = []; this.collapsing = []; this.levelled = 0; this.panelsBroken = 0;
+    this.mat = new THREE.MeshLambertMaterial({ map: facadeAtlas(), vertexColors: true, side: THREE.DoubleSide });
+    // Back faces are the inside of a gutted building, so draw them dim.
+    this.mat.onBeforeCompile = s => {
+      s.fragmentShader = s.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n if(!gl_FrontFacing) gl_FragColor.rgb *= 0.35;');
+    };
+    this.buildGround();
+    this.buildBuildings();
+    this.buildTower();
+    this.buildTrees();
+  }
+
+  flat(rings, color, y, order) {
+    const pos = [], idx = [];
+    for (const r of rings) {
+      if (r.length < 3) continue;
+      const base = pos.length / 3;
+      for (const [x, z] of r) pos.push(x, y, z);
+      for (const f of THREE.ShapeUtils.triangulateShape(r.map(p => new THREE.Vector2(p[0], p[1])), [])) {
+        const [a, b, c] = f;
+        const cr = (r[b][0] - r[a][0]) * (r[c][1] - r[a][1]) - (r[b][1] - r[a][1]) * (r[c][0] - r[a][0]);
+        idx.push(base + a, base + (cr < 0 ? b : c), base + (cr < 0 ? c : b));
+      }
+    }
+    this.layer(pos, idx, color, order);
+  }
+  ribbons(lines, widthOf, color, y, order) {
+    const pos = [], idx = [];
+    for (const l of lines) {
+      const w = widthOf(l) / 2;
+      const pts = l.p || l;
+      for (let i = 1; i < pts.length; i++) {
+        const [ax, az] = pts[i - 1], [bx, bz] = pts[i];
+        const len = Math.hypot(bx - ax, bz - az) || 1, ux = (bx - ax) / len, uz = (bz - az) / len;
+        const e = w * 0.6; // overlap segments to hide joint gaps
+        const n = pos.length / 3;
+        pos.push(ax - ux * e - uz * w, y, az - uz * e + ux * w, ax - ux * e + uz * w, y, az - uz * e - ux * w,
+          bx + ux * e + uz * w, y, bz + uz * e - ux * w, bx + ux * e - uz * w, y, bz + uz * e + ux * w);
+        idx.push(n, n + 2, n + 1, n, n + 3, n + 2);
+      }
+    }
+    this.layer(pos, idx, color, order);
+  }
+  layer(pos, idx, color, order) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    const nrm = new Float32Array(pos.length); for (let i = 1; i < nrm.length; i += 3) nrm[i] = 1;
+    g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    g.setIndex(idx);
+    const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -order, polygonOffsetUnits: -order * 4 }));
+    m.receiveShadow = true;
+    this.scene.add(m);
+  }
+
+  buildGround() {
+    const d = this.data;
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(5000, 5000), new THREE.MeshLambertMaterial({ color: 0x8d8a83 }));
+    ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; this.scene.add(ground);
+    this.water = d.water;
+    this.flat(d.parks, 0x5d7a3e, 0.02, 1);
+    this.flat(this.water, 0x2c5570, 0.04, 2);
+    const foot = r => /footway|pedestrian/.test(r.k);
+    const width = r => /motorway|trunk/.test(r.k) ? 13 : /primary|secondary/.test(r.k) ? 12 : /tertiary/.test(r.k) ? 10 : r.k === 'service' ? 5 : 8;
+    const streets = d.roads.filter(r => !foot(r));
+    this.ribbons(d.roads.filter(foot), () => 2.5, 0xaaa69c, 0.05, 3);
+    this.ribbons(streets.filter(r => r.k !== 'service'), r => width(r) + 6, 0xaeaba3, 0.06, 4);
+    this.ribbons(streets, width, 0x3b3d40, 0.08, 5);
+    this.ribbons(streets.filter(r => /primary|secondary|tertiary/.test(r.k)), () => 0.35, 0xd9b531, 0.1, 6);
+    this.ribbons(d.rails, () => 2.2, 0x4d433b, 0.12, 7);
+  }
+
+  buildBuildings() {
+    const chunks = new Map();
+    for (const src of this.data.buildings) {
+      if (src.n === 'CN Tower') continue; // modelled separately
+      let p = src.p;
+      if (signedArea(p) < 0) p = [...p].reverse();
+      const cx = p.reduce((s, q) => s + q[0], 0) / p.length, cz = p.reduce((s, q) => s + q[1], 0) / p.length;
+      const base = Math.min(src.b || 0, src.h - 1), h = src.h;
+      const floors = Math.max(1, Math.round((h - base) / FLOOR_H)), fh = (h - base) / floors;
+      const edges = []; let segs = 0;
+      for (let i = 0; i < p.length; i++) {
+        const a = p[i], b = p[(i + 1) % p.length], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (len < 0.1) continue;
+        const n = Math.max(1, Math.round(len / PANEL_W));
+        edges.push({ a, b, n, first: segs, nx: (b[1] - a[1]) / len, nz: -(b[0] - a[0]) / len, len });
+        segs += n;
+      }
+      const glassy = h > 45 || /office|commercial|hotel/.test(src.t);
+      const style = /brick/.test(src.m) ? 1 : /glass/.test(src.m) || (glassy && Math.random() < 0.75) ? 0 : h < 16 && Math.random() < 0.6 ? 1 : 2;
+      const tint = new THREE.Color(pick(style === 0 ? [0xffffff, 0xbcd8e8, 0x9fc4b8, 0x8c98a8, 0xd8c7a0]
+        : style === 1 ? [0xffffff, 0xd9a08a, 0xc9b49a] : [0xffffff, 0xe6ded0, 0xc4c4c4, 0xd6c3a5]));
+      const b = { p, cx, cz, h, base, floors, fh, edges, segs, style, tint, name: src.n, dead: false,
+        hp: new Uint8Array(segs * floors).fill(PANEL_HP), alive: new Array(floors).fill(segs),
+        x0: Math.min(...p.map(q => q[0])), x1: Math.max(...p.map(q => q[0])),
+        z0: Math.min(...p.map(q => q[1])), z1: Math.max(...p.map(q => q[1])) };
+      this.buildings.push(b);
+      this.grid.insert(b, b.x0, b.z0, b.x1, b.z1);
+      const k = `${Math.floor(cx / CHUNK)},${Math.floor(cz / CHUNK)}`;
+      if (!chunks.has(k)) chunks.set(k, []);
+      chunks.get(k).push(b);
+    }
+    for (const list of chunks.values()) this.buildChunk(list);
+    const stadium = this.buildings.filter(b => b.name === 'Rogers Centre').sort((a, b) => b.segs - a.segs)[0];
+    if (stadium) this.addDome(stadium);
+  }
+
+  buildChunk(list) {
+    const pos = [], nrm = [], uv = [], colr = [], idx = [];
+    const vert = (x, y, z, nx, ny, nz, u, v, c, s = 1) => { pos.push(x, y, z); nrm.push(nx, ny, nz); uv.push(u, v); colr.push(c.r * s, c.g * s, c.b * s); };
+    for (const b of list) {
+      b.wallStart = pos.length / 3;
+      const [u0, u1] = uvRange(b.style);
+      for (let f = 0; f < b.floors; f++) {
+        const y0 = b.base + f * b.fh, y1 = y0 + b.fh;
+        for (const e of b.edges) for (let s = 0; s < e.n; s++) {
+          const t0 = s / e.n, t1 = (s + 1) / e.n, n = pos.length / 3;
+          const ax = e.a[0] + (e.b[0] - e.a[0]) * t0, az = e.a[1] + (e.b[1] - e.a[1]) * t0;
+          const bx = e.a[0] + (e.b[0] - e.a[0]) * t1, bz = e.a[1] + (e.b[1] - e.a[1]) * t1;
+          const shade = f === 0 ? 0.7 : 1;
+          vert(ax, y0, az, e.nx, 0, e.nz, u0, 0, b.tint, shade); vert(bx, y0, bz, e.nx, 0, e.nz, u1, 0, b.tint, shade);
+          vert(bx, y1, bz, e.nx, 0, e.nz, u1, 1, b.tint, shade); vert(ax, y1, az, e.nx, 0, e.nz, u0, 1, b.tint, shade);
+          idx.push(n, n + 2, n + 1, n, n + 3, n + 2);
+        }
+      }
+      // floor slabs (seen once walls break) and the roof
+      const tris = THREE.ShapeUtils.triangulateShape(b.p.map(q => new THREE.Vector2(q[0], q[1])), []);
+      const roofCol = new THREE.Color(pick([0x777a7d, 0x9a9690, 0x5f6266, 0x8a7f72]));
+      const slabCol = new THREE.Color(0x8c867c);
+      b.slabs = [];
+      for (let f = 0; f < b.floors; f++) {
+        const y = b.base + (f + 1) * b.fh - (f === b.floors - 1 ? 0 : 0.15), n = pos.length / 3;
+        for (const [x, z] of b.p) vert(x, y, z, 0, 1, 0, 0.875 + (x % 8) / 100, 0.5 + (z % 8) / 20, f === b.floors - 1 ? roofCol : slabCol);
+        for (const [i, j, k] of tris) {
+          const cr = (b.p[j][0] - b.p[i][0]) * (b.p[k][1] - b.p[i][1]) - (b.p[j][1] - b.p[i][1]) * (b.p[k][0] - b.p[i][0]);
+          idx.push(n + i, n + (cr < 0 ? j : k), n + (cr < 0 ? k : j));
+        }
+        b.slabs.push({ start: n, count: b.p.length, tris, gone: false });
+      }
+      b.vertEnd = pos.length / 3;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(colr, 3));
+    g.setIndex(idx);
+    g.computeBoundingSphere();
+    const mesh = new THREE.Mesh(g, this.mat);
+    mesh.castShadow = mesh.receiveShadow = true;
+    this.scene.add(mesh);
+    for (const b of list) b.geo = g;
+  }
+
+  addDome(b) {
+    const parts = this.buildings.filter(o => o.name === 'Rogers Centre');
+    const cx = parts.reduce((s, o) => s + o.cx, 0) / parts.length, cz = parts.reduce((s, o) => s + o.cz, 0) / parts.length;
+    const r = 95;
+    this.dome = new THREE.Mesh(new THREE.SphereGeometry(r, 48, 12, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0xe8e8e4 }));
+    this.dome.scale.y = 0.38; this.dome.position.set(cx, 30, cz); this.dome.castShadow = true;
+    this.scene.add(this.dome);
+    this.domeInfo = { x: cx, z: cz, r, owner: b };
+  }
+
+  buildTower() {
+    const src = this.data.buildings.find(b => b.n === 'CN Tower');
+    if (!src) return;
+    const x = src.p.reduce((s, q) => s + q[0], 0) / src.p.length, z = src.p.reduce((s, q) => s + q[1], 0) / src.p.length;
+    const g = new THREE.Group(); g.position.set(x, 0, z);
+    const concrete = new THREE.MeshLambertMaterial({ color: 0xc3bfb5 }), dark = new THREE.MeshLambertMaterial({ color: 0x35424f }), red = new THREE.MeshLambertMaterial({ color: 0xb23a32 });
+    const cyl = (rt, rb, h, y, m, seg = 24) => { const c = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), m); c.position.y = y + h / 2; c.castShadow = true; g.add(c); };
+    cyl(7, 13, 335, 0, concrete, 6);
+    for (let i = 0; i < 3; i++) { // the three buttress fins
+      const fin = new THREE.Mesh(new THREE.CylinderGeometry(1, 2.5, 335, 4), concrete);
+      const a = i * Math.PI * 2 / 3;
+      fin.position.set(Math.cos(a) * 13, 167, Math.sin(a) * 13);
+      fin.rotation.z = Math.cos(a) * 0.026; fin.rotation.x = -Math.sin(a) * 0.026; g.add(fin);
+    }
+    cyl(25, 11, 8, 330, concrete); cyl(27, 25, 5, 338, red); cyl(23, 27, 10, 343, dark); cyl(14, 23, 8, 353, concrete);
+    cyl(5, 6, 85, 361, concrete, 8); cyl(9, 8, 10, 443, dark); cyl(1.2, 3, 60, 453, concrete, 8); cyl(0.4, 1, 40, 513, red, 6);
+    this.scene.add(g);
+    this.tower = { g, x, z, r: 14, sectors: new Array(SECTORS).fill(SECTOR_HP), falling: 0, dead: false };
+  }
+
+  buildTrees() {
+    const spots = [];
+    for (const p of this.data.parks) {
+      const xs = p.map(q => q[0]), zs = p.map(q => q[1]);
+      const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
+      const n = Math.min(60, (x1 - x0) * (z1 - z0) / 180);
+      for (let i = 0; i < n && spots.length < 2200; i++) {
+        const x = rand(x0, x1), z = rand(z0, z1);
+        if (inPoly(x, z, p) && !this.buildingAt(x, z)) spots.push({ x, z, s: rand(0.7, 1.3), dead: false });
+      }
+    }
+    const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.25, 0.4, 3, 6).translate(0, 1.5, 0), new THREE.MeshLambertMaterial({ color: 0x5a4330 }), spots.length);
+    const crown = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(2.4, 1).translate(0, 4.6, 0), new THREE.MeshLambertMaterial({ color: 0x47692f, flatShading: true }), spots.length);
+    const o = new THREE.Object3D();
+    spots.forEach((t, i) => { o.position.set(t.x, 0, t.z); o.scale.setScalar(t.s); o.rotation.y = rand(0, 6); o.updateMatrix(); trunk.setMatrixAt(i, o.matrix); crown.setMatrixAt(i, o.matrix); });
+    crown.castShadow = true;
+    this.scene.add(trunk, crown);
+    this.trees = { spots, trunk, crown };
+  }
+
+  buildingAt(x, z, y = null) {
+    for (const b of this.grid.query(x, z, x, z))
+      if (!b.dead && (y === null || (y < b.h && y >= b.base)) && inPoly(x, z, b.p)) return b;
+    return null;
+  }
+  isWater(x, z) { return this.water.some(w => inPoly(x, z, w)); }
+
+  // Push a circle at height y out of standing walls. Returns the wall hit, if any.
+  collide(pos, radius, y = 1) {
+    let hit = null;
+    for (const b of this.grid.query(pos.x - radius, pos.z - radius, pos.x + radius, pos.z + radius)) {
+      if (b.dead || y > b.h || y < b.base - 2) continue;
+      const floor = clamp(Math.floor((y - b.base) / b.fh), 0, b.floors - 1);
+      for (const e of b.edges) {
+        const [qx, qz] = closest(pos.x, pos.z, e.a, e.b);
+        let dx = pos.x - qx, dz = pos.z - qz;
+        const d = Math.hypot(dx, dz);
+        const inside = dx * e.nx + dz * e.nz < 0;
+        if (d >= radius || (inside && d > 1.5)) continue;
+        const s = clamp(Math.floor(Math.hypot(qx - e.a[0], qz - e.a[1]) / e.len * e.n), 0, e.n - 1);
+        if (!b.hp[floor * b.segs + e.first + s]) continue; // drive through breached walls
+        if (inside || d < 1e-3) { dx = e.nx; dz = e.nz; pos.x = qx + dx * radius; pos.z = qz + dz * radius; }
+        else { pos.x = qx + dx / d * radius; pos.z = qz + dz / d * radius; }
+        hit = { b, x: qx, z: qz };
+      }
+    }
+    if (this.tower && !this.tower.dead && y < 340) {
+      const dx = pos.x - this.tower.x, dz = pos.z - this.tower.z, d = Math.hypot(dx, dz), r = this.tower.r + radius;
+      if (d < r) { pos.x = this.tower.x + dx / (d || 1) * r; pos.z = this.tower.z + dz / (d || 1) * r; hit = { x: pos.x, z: pos.z }; }
+    }
+    return hit;
+  }
+
+  // First solid thing along a ray: {t, point, b?}
+  raycast(o, d, max) {
+    let best = d.y < -1e-4 ? Math.min(max, -o.y / d.y) : max, hit = d.y < -1e-4 && best < max ? { ground: true } : null;
+    const set = new Set();
+    const horiz = Math.hypot(d.x, d.z) * max, steps = Math.ceil(horiz / 20) + 1;
+    for (let i = 0; i <= steps; i++) {
+      const t = max * i / steps, x = o.x + d.x * t, z = o.z + d.z * t;
+      this.grid.query(x - 12, z - 12, x + 12, z + 12, set);
+    }
+    for (const b of set) {
+      if (b.dead) continue;
+      for (const e of b.edges) {
+        const ex = e.b[0] - e.a[0], ez = e.b[1] - e.a[1], den = d.x * ez - d.z * ex;
+        if (Math.abs(den) < 1e-9) continue;
+        const wx = e.a[0] - o.x, wz = e.a[1] - o.z;
+        const t = (wx * ez - wz * ex) / den, u = (wx * d.z - wz * d.x) / den;
+        if (t <= 0 || t >= best || u < 0 || u > 1) continue;
+        const y = o.y + d.y * t;
+        if (y < b.base || y > b.h) continue;
+        const f = Math.min(b.floors - 1, Math.floor((y - b.base) / b.fh));
+        if (!b.hp[f * b.segs + e.first + Math.min(e.n - 1, Math.floor(u * e.n))]) continue;
+        best = t; hit = { b };
+      }
+      if (d.y < -1e-4) {
+        const t = (b.h - o.y) / d.y;
+        if (t > 0 && t < best && !b.slabs[b.floors - 1].gone && inPoly(o.x + d.x * t, o.z + d.z * t, b.p)) { best = t; hit = { b }; }
+      }
+    }
+    for (const [obj, cy, ry] of [[this.tower, null, 0], [this.domeInfo, 30, 36]]) {
+      if (!obj || obj.dead) continue;
+      for (let t = 0; t < best; t += 3) {
+        const x = o.x + d.x * t - obj.x, y = o.y + d.y * t, z = o.z + d.z * t - obj.z;
+        const r = Math.hypot(x, z);
+        const inside = cy === null ? y < 455 && (r < (y > 330 && y < 361 ? 26 : 13)) : (r / obj.r) ** 2 + ((y - cy) / ry) ** 2 < 1 && y >= cy;
+        if (inside) { best = t; hit = { special: obj }; break; }
+      }
+    }
+    return hit ? { ...hit, t: best, point: new THREE.Vector3(o.x + d.x * best, o.y + d.y * best, o.z + d.z * best) } : null;
+  }
+
+  zero(geo, start, count) {
+    const a = geo.attributes.position, x = a.getX(start), y = a.getY(start), z = a.getZ(start);
+    for (let i = 1; i < count; i++) a.setXYZ(start + i, x, y, z);
+    a.addUpdateRange(start * 3, count * 3); a.needsUpdate = true;
+  }
+
+  breakPanel(b, f, e, s, from, debris = 1) {
+    const i = f * b.segs + e.first + s;
+    if (!b.hp[i]) return;
+    b.hp[i] = 0; b.alive[f]--; this.panelsBroken++;
+    this.zero(b.geo, b.wallStart + i * 4, 4);
+    const t = (s + 0.5) / e.n, x = e.a[0] + (e.b[0] - e.a[0]) * t, z = e.a[1] + (e.b[1] - e.a[1]) * t, y = b.base + (f + 0.5) * b.fh;
+    const color = b.style === 0 ? 0x9fc3d6 : b.style === 1 ? 0x9c5941 : 0xb9b0a0;
+    let dx = e.nx, dz = e.nz;
+    if (from) { const l = Math.hypot(x - from.x, z - from.z) || 1; dx = (dx + (x - from.x) / l) / 2; dz = (dz + (z - from.z) / l) / 2; }
+    for (let k = 0; k < 3 * debris; k++)
+      this.fx.debris.add(x + rand(-2, 2), y + rand(-1.5, 1.5), z + rand(-2, 2), rand(0.4, 1.8), rand(0.15, 0.5), rand(0.4, 1.5),
+        k ? color : 0x77736c, dx * rand(0, 7) + rand(-3, 3), rand(-2, 5), dz * rand(0, 7) + rand(-3, 3));
+    if (Math.random() < 0.25) this.fx.dust(x, y, z, 3, 1);
+  }
+
+  // Break panels within a sphere. power is the damage dealt to each.
+  damage(point, radius, power) {
+    const { x, y, z } = point;
+    const hitList = this.grid.query(x - radius, z - radius, x + radius, z + radius);
+    for (const b of hitList) {
+      if (b.dead || y - radius > b.h || y + radius < b.base) continue;
+      let budget = 10; // cap debris per building per blast
+      const f0 = clamp(Math.floor((y - radius - b.base) / b.fh), 0, b.floors - 1), f1 = clamp(Math.floor((y + radius - b.base) / b.fh), 0, b.floors - 1);
+      for (const e of b.edges) {
+        const [qx, qz] = closest(x, z, e.a, e.b);
+        if (Math.hypot(qx - x, qz - z) > radius) continue;
+        for (let s = 0; s < e.n; s++) {
+          const t = (s + 0.5) / e.n, px = e.a[0] + (e.b[0] - e.a[0]) * t, pz = e.a[1] + (e.b[1] - e.a[1]) * t;
+          for (let f = f0; f <= f1; f++) {
+            const dist = Math.hypot(px - x, b.base + (f + 0.5) * b.fh - y, pz - z);
+            if (dist > radius + 1.5) continue;
+            const i = f * b.segs + e.first + s;
+            if (!b.hp[i]) continue;
+            const dmg = dist < radius * 0.6 ? power : Math.ceil(power * rand(0.2, 0.7));
+            if (b.hp[i] > dmg) b.hp[i] -= dmg;
+            else if (power < HEAVY) b.hp[i] = 1; // small arms chew the facade but not the frame
+            else this.breakPanel(b, f, e, s, point, budget-- > 0 ? 1 : 0);
+          }
+        }
+      }
+      for (let f = f0; f <= f1; f++) {
+        const fail = this.failure(b, f);
+        if (fail) { this.collapse(b, f, fail.lean); break; }
+      }
+    }
+    this.damageTower(point, radius, power);
+    const tr = this.trees; let changed = false;
+    if (radius > 2.5 && y < 10) tr.spots.forEach((t, i) => {
+      if (!t.dead && Math.hypot(t.x - x, t.z - z) < radius) {
+        t.dead = true; changed = true;
+        const m = new THREE.Matrix4().makeScale(0, 0, 0);
+        tr.trunk.setMatrixAt(i, m); tr.crown.setMatrixAt(i, m);
+        for (let k = 0; k < 4; k++) this.fx.debris.add(t.x, 3, t.z, 0.3, rand(1, 2.5), 0.3, k % 2 ? 0x47692f : 0x5a4330, rand(-6, 6), rand(2, 8), rand(-6, 6));
+      }
+    });
+    if (changed) tr.trunk.instanceMatrix.needsUpdate = tr.crown.instanceMatrix.needsUpdate = true;
+  }
+
+  // A floor gives way when most of its supports are gone, or when the loss is
+  // so one-sided that what remains is no longer under the weight above it.
+  failure(b, f) {
+    const left = b.alive[f] / b.segs;
+    if (left >= 0.7) return null;
+    let x = 0, z = 0, ax = 0, az = 0;
+    for (const e of b.edges) for (let s = 0; s < e.n; s++) {
+      const t = (s + 0.5) / e.n, px = e.a[0] + (e.b[0] - e.a[0]) * t, pz = e.a[1] + (e.b[1] - e.a[1]) * t;
+      ax += px / b.segs; az += pz / b.segs;
+      if (b.hp[f * b.segs + e.first + s]) { x += px; z += pz; }
+    }
+    const n = b.alive[f] || 1, dx = ax - x / n, dz = az - z / n;
+    const size = Math.sqrt(Math.abs(signedArea(b.p))) / 2 || 1, off = Math.hypot(dx, dz) / size;
+    if (off > 0.25) return { lean: [dx / Math.hypot(dx, dz), dz / Math.hypot(dx, dz)] };
+    return left < 0.45 ? { lean: null } : null;
+  }
+
+  // The CN Tower stands on its base: only heavy hits low down cut into it.
+  damageTower({ x, y, z }, radius, power) {
+    const t = this.tower;
+    if (!t || t.dead || power < 8 || y > 40 || Math.hypot(x - t.x, z - t.z) > radius + 16) return;
+    const hit = Math.floor((Math.atan2(z - t.z, x - t.x) + Math.PI) / (Math.PI * 2) * SECTORS) % SECTORS;
+    for (const [k, share] of [[0, 1], [-1, 0.25], [1, 0.25]]) {
+      const i = (hit + k + SECTORS) % SECTORS;
+      if (t.sectors[i] <= 0) continue;
+      t.sectors[i] -= power * share;
+      if (t.sectors[i] > 0) continue;
+      const a = (i + 0.5) / SECTORS * Math.PI * 2 - Math.PI;
+      const hole = new THREE.Mesh(new THREE.BoxGeometry(3, 12, 7), new THREE.MeshBasicMaterial({ color: 0x14110f }));
+      hole.position.set(Math.cos(a) * 13, 6, Math.sin(a) * 13); hole.rotation.y = -a; t.g.add(hole);
+      for (let n = 0; n < 14; n++) this.fx.debris.add(t.x + Math.cos(a) * 14, rand(1, 12), t.z + Math.sin(a) * 14, rand(1, 3), rand(0.5, 2), rand(1, 3), 0xbdb8ac, Math.cos(a) * rand(2, 9), rand(-1, 5), Math.sin(a) * rand(2, 9));
+    }
+    const gone = t.sectors.map((hp, i) => hp <= 0 ? i : -1).filter(i => i >= 0);
+    if (gone.length < 7) return;
+    t.dead = true; this.levelled++;
+    // topple toward the side that has been cut away
+    const angles = gone.map(i => (i + 0.5) / SECTORS * Math.PI * 2 - Math.PI);
+    t.dir = Math.atan2(angles.reduce((s, a) => s + Math.sin(a), 0), angles.reduce((s, a) => s + Math.cos(a), 0));
+  }
+
+  // Everything from floor f upward comes down, tipping toward the lost supports.
+  collapse(b, f, lean = null) {
+    if (b.dead || f >= b.floors) return;
+    // A small mass breaking off up high only takes the top with it. A large one
+    // crushes everything underneath and the whole building comes down.
+    const partial = f > 0 && b.floors - f < Math.max(3, b.floors * 0.25);
+    if (!partial) { f = 0; b.dead = true; this.levelled++; }
+    const src = b.geo.attributes, pos = [], nrm = [], uv = [], col = [], idx = [];
+    const cut = b.base + f * b.fh;
+    const take = i => { pos.push(src.position.getX(i) - b.cx, src.position.getY(i) - cut, src.position.getZ(i) - b.cz);
+      nrm.push(src.normal.getX(i), src.normal.getY(i), src.normal.getZ(i)); uv.push(src.uv.getX(i), src.uv.getY(i)); col.push(src.color.getX(i), src.color.getY(i), src.color.getZ(i)); };
+    for (let i = f * b.segs; i < b.floors * b.segs; i++) if (b.hp[i]) {
+      const n = pos.length / 3, s = b.wallStart + i * 4;
+      for (let k = 0; k < 4; k++) take(s + k);
+      idx.push(n, n + 2, n + 1, n, n + 3, n + 2);
+    }
+    for (let k = f; k < b.floors; k++) {
+      const s = b.slabs[k], n = pos.length / 3;
+      for (let i = 0; i < s.count; i++) take(s.start + i);
+      for (const [i, j, l] of s.tris) idx.push(n + i, n + j, n + l);
+    }
+    const g = new THREE.BufferGeometry();
+    for (const [name, arr, size] of [['position', pos, 3], ['normal', nrm, 3], ['uv', uv, 2], ['color', col, 3]]) g.setAttribute(name, new THREE.Float32BufferAttribute(arr, size));
+    g.setIndex(idx);
+    const mesh = new THREE.Mesh(g, this.mat); mesh.position.set(b.cx, cut, b.cz); mesh.castShadow = true;
+    this.scene.add(mesh);
+    this.collapsing.push({ mesh, b: { ...b }, partial, v: 2, drop: b.h - cut, sunk: 0,
+      tx: lean ? lean[1] * 0.16 : rand(-0.03, 0.03), tz: lean ? -lean[0] * 0.16 : rand(-0.03, 0.03) });
+    // the dome rests on the stadium's main structure
+    const d = this.domeInfo;
+    if (d && !d.dead && !partial && b === d.owner) {
+      d.dead = true;
+      this.collapsing.push({ mesh: this.dome, v: 0, drop: 45, b: { x0: d.x - 60, x1: d.x + 60, z0: d.z - 60, z1: d.z + 60, h: 60 }, sunk: 0 });
+    }
+    // Remove the static copy of what is falling, leaving a few ground-floor stubs.
+    for (let k = f; k < b.floors; k++) {
+      for (const e of b.edges) for (let n = 0; n < e.n; n++) {
+        const i = k * b.segs + e.first + n;
+        if (b.hp[i] && (k > 0 || partial || Math.random() < 0.6)) { b.hp[i] = 0; this.zero(b.geo, b.wallStart + i * 4, 4); }
+      }
+      b.slabs[k].gone = true; this.zero(b.geo, b.slabs[k].start, b.slabs[k].count);
+    }
+    // Upper sections modelled as separate parts lose their support too.
+    for (const o of [...this.grid.query(b.x0, b.z0, b.x1, b.z1)])
+      if (o !== b && !o.dead && o.base > 0 && o.base >= cut - 2 && o.base <= b.h + 2 && inPoly(o.cx, o.cz, b.p)) this.collapse(o, 0);
+    if (partial) { b.h = cut; b.floors = f; } // the floor below is now the top
+    else this.onCollapse?.(b);
+  }
+
+  update(dt) {
+    for (const c of this.collapsing) {
+      c.v += 9 * dt; c.sunk += c.v * dt;
+      c.mesh.position.y -= c.v * dt;
+      c.mesh.rotation.x += (c.tx || 0) * dt; c.mesh.rotation.z += (c.tz || 0) * dt;
+      const b = c.b, w = b.x1 - b.x0, dp = b.z1 - b.z0;
+      for (let i = 0; i < 2; i++) {
+        const side = Math.random() < 0.5;
+        const x = side ? rand(b.x0, b.x1) : pick([b.x0, b.x1]), z = side ? pick([b.z0, b.z1]) : rand(b.z0, b.z1);
+        const dustY = c.partial ? b.h - c.drop : 0;
+        if (Math.random() < dt * 30) this.fx.dust(x, dustY + rand(0, 6), z, clamp((w + dp) / 10, 4, 10), 1);
+        if (Math.random() < dt * 25) this.fx.debris.add(x, rand(2, Math.max(3, b.h - c.sunk)), z, rand(0.5, 2), rand(0.3, 1), rand(0.5, 2), 0x8f897e, rand(-6, 6), rand(-2, 3), rand(-6, 6));
+      }
+      if (c.sunk >= c.drop) {
+        this.scene.remove(c.mesh); c.done = true;
+        if (c.partial) { this.fx.dust((b.x0 + b.x1) / 2, b.h - c.drop, (b.z0 + b.z1) / 2, 10, 8); continue; }
+        const n = clamp(w * dp / 14, 15, 220);
+        for (let i = 0; i < n; i++) {
+          const x = rand(b.x0, b.x1), z = rand(b.z0, b.z1);
+          if (b.p && !inPoly(x, z, b.p)) continue;
+          this.fx.rubble.add(x, rand(0.2, 1.4), z, rand(1, 4), rand(0.3, 1.2), rand(1, 3.5), pick([0x8a857b, 0x6f6a63, 0x9c968a, 0x7d5e4c]), 0, 0, 0, true);
+        }
+        this.fx.dust((b.x0 + b.x1) / 2, 4, (b.z0 + b.z1) / 2, 14, 14);
+      }
+    }
+    this.collapsing = this.collapsing.filter(c => !c.done);
+    const t = this.tower;
+    if (t?.dead && t.falling < Math.PI / 2) {
+      t.speed = (t.speed || 0.03) + dt * 0.25 * Math.sin(t.falling + 0.05);
+      t.falling = Math.min(Math.PI / 2, t.falling + t.speed * dt);
+      t.g.quaternion.setFromAxisAngle(new THREE.Vector3(Math.sin(t.dir), 0, -Math.cos(t.dir)), t.falling);
+      this.fx.dust(t.x, 5, t.z, 10, 1);
+      if (t.falling === Math.PI / 2) for (let s = 10; s < 520; s += 8) {
+        const p = new THREE.Vector3(t.x + Math.cos(t.dir) * s, 3, t.z + Math.sin(t.dir) * s);
+        this.damage(p, 12, 20); this.fx.dust(p.x, 3, p.z, 12, 2); this.onImpact?.(p, 14);
+      }
+    }
+  }
+}

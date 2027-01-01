@@ -1,0 +1,42 @@
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+body { overflow: hidden; background: #10141a; color: #eee; font: 14px/1.4 system-ui, sans-serif; user-select: none; }
+#game { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+#loading { position: fixed; inset: 0; display: grid; place-items: center; font-size: 20px; }
+.screen { position: fixed; inset: 0; overflow: auto; display: flex; background: rgba(8,11,15,.55); padding: 16px; }
+.panel { margin: auto; width: min(960px, 100%); background: rgba(18,23,29,.94); border: 1px solid #3c4650; border-radius: 10px; padding: 22px; }
+h1 { font-size: 38px; letter-spacing: 4px; } h1 em { color: #ff6a3d; font-style: normal; }
+h2 { margin-bottom: 10px; }
+a { color: #8cc4ff; }
+#vehicles { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; margin: 14px 0; }
+button { font: inherit; color: inherit; cursor: pointer; }
+.card { text-align: left; background: #222a33; border: 2px solid transparent; border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 4px; }
+.card:hover { background: #2b3540; } .card.on { border-color: #ff6a3d; background: #33302d; }
+.card i { color: #9fb0bf; font-size: 12px; } .card small { color: #cbd3da; font-size: 11px; }
+.row { display: flex; gap: 10px; margin: 12px 0; }
+.big { background: #ff6a3d; color: #16120f; border: 0; border-radius: 6px; padding: 10px 32px; font-weight: 700; font-size: 16px; }
+.big.alt { background: #37424d; color: #eee; }
+.credit { color: #8996a3; font-size: 12px; }
+.cols { display: flex; flex-wrap: wrap; gap: 30px; margin-bottom: 12px; }
+table { border-collapse: collapse; margin-bottom: 12px; } th { text-align: left; color: #ff9a7a; padding: 4px 0; } td { padding: 2px 14px 2px 0; }
+kbd { background: #2e3843; border: 1px solid #55626f; border-radius: 4px; padding: 0 6px; font: 12px ui-monospace, monospace; }
+#hud { position: fixed; inset: 0; pointer-events: none; text-shadow: 0 1px 3px #000; }
+#crosshair, #barrel { position: absolute; transform: translate(-50%, -50%); border-radius: 50%; }
+#crosshair { left: 50%; top: 50%; width: 6px; height: 6px; background: #fff; box-shadow: 0 0 3px #000; }
+#barrel { width: 34px; height: 34px; border: 2px solid #ffd23f; }
+#stats { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.4); padding: 4px 14px; border-radius: 6px; white-space: nowrap; font-size: 13px; }
+#map { position: absolute; left: 14px; bottom: 14px; border: 2px solid #ddd8; border-radius: 50%; }
+#status { position: absolute; right: 14px; bottom: 14px; width: 300px; background: rgba(0,0,0,.45); padding: 10px 12px; border-radius: 8px; }
+#status > b { display: block; font-size: 16px; } #speed { color: #ffd23f; }
+#weapons div { display: flex; gap: 6px; margin-top: 4px; } #weapons span { margin-left: auto; color: #8f8; } #weapons .busy span { color: #fa6; }
+#hint { position: absolute; top: 10px; right: 14px; font-size: 12px; }
+@media (max-width: 900px) { #stats { top: 34px; white-space: normal; width: 90%; text-align: center; } }
+h3 { margin-top: 12px; font-size: 13px; color: #9fb0bf; text-transform: uppercase; }
+#cities { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.city { background: #222a33; border: 2px solid transparent; border-radius: 6px; padding: 6px 14px; } .city.on { border-color: #ff6a3d; }
+#health { height: 8px; background: #0008; border-radius: 4px; margin: 5px 0; overflow: hidden; } #hp { height: 100%; }
+#wanted { position: absolute; top: 40px; left: 50%; transform: translateX(-50%); display: flex; gap: 5px; }
+#wanted i { width: 24px; height: 24px; background: #0007; clip-path: polygon(50% 0, 61% 35%, 98% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 2% 35%, 39% 35%); }
+#wanted i.on { background: #ffd23f; }
+#toast { position: absolute; top: 76px; left: 50%; transform: translateX(-50%); background: #000a; border-radius: 6px; padding: 6px 16px; opacity: 0; transition: opacity .4s; white-space: nowrap; }
+#hurt { position: absolute; inset: 0; box-shadow: inset 0 0 120px 40px #c00; opacity: 0; }
