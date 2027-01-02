@@ -2,6 +2,10 @@ import * as THREE from '../vendor/three.module.min.js';
 import { rand, pick, clamp, inPoly, signedArea, closest, Grid } from './util.js';
 import { MATERIALS } from './materials.js';
 import { Props } from './props.js';
+import { roadWidth, isElevated } from './roads.js';
+
+// Inside a footprint, not counting courtyards
+const contains = (b, x, z) => inPoly(x, z, b.p) && !b.holes?.some(h => inPoly(x, z, h));
 
 const PANEL_W = 5, FLOOR_H = 4, CHUNK = 220;
 // Each wall bay is a structural support whose strength depends on its material.
@@ -135,8 +139,8 @@ function rippleTexture() {
 }
 
 export class World {
-  constructor(scene, data, fx, assets = null) {
-    this.scene = scene; this.fx = fx; this.data = data; this.assets = assets;
+  constructor(scene, data, fx, assets, roads) {
+    this.scene = scene; this.fx = fx; this.data = data; this.assets = assets; this.roads = roads;
     this.grid = new Grid(25);
     this.buildings = []; this.collapsing = []; this.levelled = 0; this.panelsBroken = 0;
     const atlas = facadeAtlas(this.assets);
@@ -255,19 +259,56 @@ export class World {
     this.water = d.water;
     this.flat(d.parks, grass, 0.02, 1);
     this.flat(this.water, water, 0.04, 2);
-    const foot = r => /footway|pedestrian/.test(r.k);
-    const width = r => /motorway|trunk/.test(r.k) ? 13 : /primary|secondary/.test(r.k) ? 12 : /tertiary/.test(r.k) ? 10 : r.k === 'service' ? 5 : 8;
-    const streets = d.roads.filter(r => !foot(r)), through = streets.filter(r => r.k !== 'service');
-    this.ribbons(d.roads.filter(foot), () => 2.5, walk, 0.05, 3);
-    this.ribbons(through, r => width(r) + 6.6, { color: 0xc6c2ba }, 0.055, 4); // curb stone
-    this.ribbons(through, r => width(r) + 6, walk, 0.06, 5);
-    this.ribbons(through, r => width(r) + 0.5, { color: 0x77756f }, 0.07, 6); // gutter
-    this.ribbons(streets, width, asphalt, 0.08, 7);
-    const major = streets.filter(r => /primary|secondary|tertiary/.test(r.k));
-    this.ribbons(major, () => 0.4, { color: 0xb08d2e, roughness: 0.8 }, 0.1, 8);
-    this.ribbons(this.dashes(major.filter(r => r.k !== 'tertiary'), 3), () => 0.14, { color: 0xb9b9b4 }, 0.11, 8);
-    this.crosswalks(through, width);
+    const foot = r => r.k === 'footway' || r.k === 'pedestrian';
+    const ground2 = d.roads.filter(r => !isElevated(r)), streets = ground2.filter(r => !foot(r)), through = streets.filter(r => r.k !== 'service');
+    this.ribbons(ground2.filter(foot), roadWidth, walk, 0.05, 3);
+    this.ribbons(through, r => roadWidth(r) + 5.4, { color: 0xc6c2ba }, 0.055, 4); // curb stone
+    this.ribbons(through, r => roadWidth(r) + 5, walk, 0.06, 5);
+    this.ribbons(through, r => roadWidth(r) + 0.5, { color: 0x77756f }, 0.07, 6); // gutter
+    this.ribbons(streets, roadWidth, asphalt, 0.08, 7);
+    const major = streets.filter(r => /primary|secondary|tertiary|trunk|motorway/.test(r.k));
+    this.ribbons(major.filter(r => !r.o), () => 0.35, { color: 0xb08d2e, roughness: 0.8 }, 0.1, 8);
+    this.ribbons(this.dashes(major.filter(r => !r.o && roadWidth(r) >= 11), 3.4), () => 0.14, { color: 0xb9b9b4 }, 0.11, 8);
+    this.ribbons(this.dashes(major.filter(r => r.o && roadWidth(r) >= 8), 1.7), () => 0.14, { color: 0xb9b9b4 }, 0.11, 8);
+    this.crosswalks(through, roadWidth);
+    this.stopLines();
     this.ribbons(d.rails, () => 1.5, { color: 0x5c5a57, roughness: 0.6, metalness: 0.4 }, 0.12, 9);
+    this.elevated(d.roads.filter(isElevated), asphalt);
+  }
+
+  stopLines() {
+    const lines = [];
+    for (const s of this.roads.signals) for (const out of s.node.any) {
+      if (out.len < 12) continue;
+      const d = Math.max(5, out.width * 0.6) + 0.4, w = out.width / 2 - 0.4;
+      // traffic arrives against this edge, on its right-hand side (our left)
+      const x = s.node.x + out.dx * d, z = s.node.z + out.dz * d;
+      lines.push([[x + out.dz * 0.3, z - out.dx * 0.3], [x + out.dz * w, z - out.dx * w]]);
+    }
+    this.ribbons(lines, () => 0.4, { color: 0xc9c9c4 }, 0.13, 8);
+  }
+
+  // Expressways such as the Gardiner stay up on a deck with columns.
+  elevated(list, asphalt) {
+    if (!list.length) return;
+    this.ribbons(list, r => roadWidth(r) + 1.6, { color: 0x8d8a84 }, 8.6, 1);
+    this.ribbons(list, roadWidth, { color: 0x3c3e40, roughness: 0.9 }, 9.05, 2);
+    const spots = [];
+    for (const r of list) {
+      let run = 12;
+      for (let i = 1; i < r.p.length; i++) {
+        const a = r.p[i - 1], b = r.p[i], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        for (run += len; run > 28; run -= 28) {
+          const t = Math.max(0, 1 - (run - 28) / (len || 1)), x = a[0] + (b[0] - a[0]) * t, z = a[1] + (b[1] - a[1]) * t;
+          if (!this.roads.onRoad(x, z, 1.2)) spots.push([x, z]);
+        }
+      }
+    }
+    const columns = new THREE.InstancedMesh(new THREE.BoxGeometry(1.6, 8.6, 1.6).translate(0, 4.3, 0), new THREE.MeshStandardMaterial({ color: 0x9a968e, roughness: 0.9 }), Math.max(1, spots.length));
+    const o = new THREE.Object3D();
+    spots.forEach(([x, z], i) => { o.position.set(x, 0, z); o.updateMatrix(); columns.setMatrixAt(i, o.matrix); });
+    columns.castShadow = columns.receiveShadow = true;
+    this.scene.add(columns);
   }
 
   buildBuildings() {
@@ -280,8 +321,9 @@ export class World {
       const base = Math.min(src.b || 0, src.h - 1), h = src.h;
       const floors = Math.max(1, Math.round((h - base) / FLOOR_H)), fh = (h - base) / floors;
       const edges = []; let segs = 0;
-      for (let i = 0; i < p.length; i++) {
-        const a = p[i], b = p[(i + 1) % p.length], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const holes = (src.holes || []).map(h => signedArea(h) > 0 ? [...h].reverse() : h);
+      for (const ring of [p, ...holes]) for (let i = 0; i < ring.length; i++) {
+        const a = ring[i], b = ring[(i + 1) % ring.length], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
         if (len < 0.1) continue;
         const n = Math.max(1, Math.round(len / PANEL_W));
         edges.push({ a, b, n, first: segs, nx: (b[1] - a[1]) / len, nz: -(b[0] - a[0]) / len, len });
@@ -290,7 +332,7 @@ export class World {
       const { mat, style } = classify(src, h, Math.abs(signedArea(p)));
       const tint = new THREE.Color(pick(style === WOOD_SIDING ? [0xffffff, 0xd8e4d0, 0xcfd8e6, 0xf0d0b0] : style === 0 ? [0xffffff, 0xbcd8e8, 0x9fc4b8, 0x8c98a8, 0xd8c7a0]
         : style === 1 ? [0xffffff, 0xd9a08a, 0xc9b49a] : [0xffffff, 0xe6ded0, 0xc4c4c4, 0xd6c3a5]));
-      const b = { p, cx, cz, h, base, floors, fh, edges, segs, style, mat, tint, name: src.n, dead: false,
+      const b = { p, holes, cx, cz, h, base, floors, fh, edges, segs, style, mat, tint, name: src.n, dead: false,
         hp: new Float32Array(segs * floors).fill(MATERIALS[mat].hp), glazed: new Uint8Array(segs * floors).fill(1), alive: new Array(floors).fill(segs),
         x0: Math.min(...p.map(q => q[0])), x1: Math.max(...p.map(q => q[0])),
         z0: Math.min(...p.map(q => q[1])), z1: Math.max(...p.map(q => q[1])) };
@@ -325,18 +367,20 @@ export class World {
         }
       }
       // floor slabs (seen once walls break) and the roof
-      const tris = THREE.ShapeUtils.triangulateShape(b.p.map(q => new THREE.Vector2(q[0], q[1])), []);
+      const contour = b.p.map(q => new THREE.Vector2(q[0], q[1])), inner = b.holes.map(h => h.map(q => new THREE.Vector2(q[0], q[1])));
+      const tris = THREE.ShapeUtils.triangulateShape(contour, inner);
+      const ring = [contour, ...inner].flat().map(v => [v.x, v.y]);
       const roofCol = new THREE.Color(pick([0x777a7d, 0x9a9690, 0x5f6266, 0x8a7f72]));
       const slabCol = new THREE.Color(0x8c867c);
       b.slabs = [];
       for (let f = 0; f < b.floors; f++) {
         const y = b.base + (f + 1) * b.fh - (f === b.floors - 1 ? 0 : 0.15), n = pos.length / 3;
-        for (const [x, z] of b.p) vert(x, y, z, 0, 1, 0, 3.5 / STYLES, 0.75, f === b.floors - 1 ? roofCol : slabCol);
+        for (const [x, z] of ring) vert(x, y, z, 0, 1, 0, 3.5 / STYLES, 0.75, f === b.floors - 1 ? roofCol : slabCol);
         for (const [i, j, k] of tris) {
-          const cr = (b.p[j][0] - b.p[i][0]) * (b.p[k][1] - b.p[i][1]) - (b.p[j][1] - b.p[i][1]) * (b.p[k][0] - b.p[i][0]);
+          const cr = (ring[j][0] - ring[i][0]) * (ring[k][1] - ring[i][1]) - (ring[j][1] - ring[i][1]) * (ring[k][0] - ring[i][0]);
           idx.push(n + i, n + (cr < 0 ? j : k), n + (cr < 0 ? k : j));
         }
-        b.slabs.push({ start: n, count: b.p.length, tris, gone: false });
+        b.slabs.push({ start: n, count: ring.length, tris, gone: false });
       }
       b.vertEnd = pos.length / 3;
     }
@@ -384,20 +428,23 @@ export class World {
   }
 
   buildTrees() {
-    const spots = [];
+    const spots = [], mapped = this.data.trees || [];
+    const clear = (x, z) => !this.roads.onRoad(x, z, 0.9) && !this.buildingAt(x, z) && !this.isWater(x, z);
+    const plant = (x, z, s) => { if (spots.length < 3200 && clear(x, z)) spots.push({ x, z, s, dead: false }); };
+    const stride = Math.max(1, mapped.length / 2800);
+    for (let i = 0; i < mapped.length; i += stride) plant(...mapped[Math.floor(i)], rand(0.7, 1.15));
+    // parks with no individually mapped trees get a light scatter
     for (const p of this.data.parks) {
       const xs = p.map(q => q[0]), zs = p.map(q => q[1]);
       const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
-      const n = Math.min(60, (x1 - x0) * (z1 - z0) / 180);
-      for (let i = 0; i < n && spots.length < 2200; i++) {
-        const x = rand(x0, x1), z = rand(z0, z1);
-        if (inPoly(x, z, p) && !this.buildingAt(x, z)) spots.push({ x, z, s: rand(0.7, 1.3), dead: false });
-      }
+      if (mapped.filter(([x, z]) => x > x0 && x < x1 && z > z0 && z < z1).length > 2) continue;
+      const n = Math.min(30, (x1 - x0) * (z1 - z0) / 260);
+      for (let i = 0; i < n; i++) { const x = rand(x0, x1), z = rand(z0, z1); if (inPoly(x, z, p)) plant(x, z, rand(0.7, 1.2)); }
     }
     const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.16, 0.34, 3.6, 7).translate(0, 1.8, 0), new THREE.MeshStandardMaterial({ color: 0x4a382a, roughness: 1 }), spots.length);
     // a crown of many small leaf clusters reads far better than one solid ball
     const leaf = new THREE.OctahedronGeometry(1.15), parts = [];
-    for (let i = 0; i < 36; i++) {
+    for (let i = 0; i < 26; i++) {
       const u = rand(-1, 1), a = rand(0, Math.PI * 2), r = Math.cbrt(Math.random()), q = Math.sqrt(1 - u * u);
       parts.push(leaf.clone().rotateX(rand(0, 6)).rotateY(rand(0, 6)).scale(rand(0.4, 0.8), rand(0.2, 0.45), rand(0.4, 0.8)).translate(Math.cos(a) * q * r * 2.5, 4.9 + u * r * 2, Math.sin(a) * q * r * 2.5));
     }
@@ -415,7 +462,7 @@ export class World {
 
   buildingAt(x, z, y = null) {
     for (const b of this.grid.query(x, z, x, z))
-      if (!b.dead && (y === null || (y < b.h && y >= b.base)) && inPoly(x, z, b.p)) return b;
+      if (!b.dead && (y === null || (y < b.h && y >= b.base)) && contains(b, x, z)) return b;
     return null;
   }
   isWater(x, z) { return this.water.some(w => inPoly(x, z, w)); }
@@ -472,7 +519,7 @@ export class World {
       }
       if (d.y < -1e-4) {
         const t = (b.h - o.y) / d.y;
-        if (t > 0 && t < best && !b.slabs[b.floors - 1].gone && inPoly(o.x + d.x * t, o.z + d.z * t, b.p)) { best = t; hit = { b }; }
+        if (t > 0 && t < best && !b.slabs[b.floors - 1].gone && contains(b, o.x + d.x * t, o.z + d.z * t)) { best = t; hit = { b }; }
       }
     }
     for (const [obj, cy, ry] of [[this.tower, null, 0], [this.domeInfo, 30, 36]]) {
@@ -696,7 +743,7 @@ export class World {
         const n = clamp(w * dp / 14, 15, 220);
         for (let i = 0; i < n; i++) {
           const x = rand(b.x0, b.x1), z = rand(b.z0, b.z1);
-          if (b.p && !inPoly(x, z, b.p)) continue;
+          if (b.p && !contains(b, x, z)) continue;
           this.fx.rubble.add(x, rand(0.2, 1.4), z, rand(1, 4), rand(0.3, 1.2), rand(1, 3.5), pick([0x8a857b, 0x6f6a63, 0x9c968a, 0x7d5e4c]), 0, 0, 0, true);
         }
         this.fx.dust((b.x0 + b.x1) / 2, 4, (b.z0 + b.z1) / 2, 14, 14);

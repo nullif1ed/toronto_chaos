@@ -156,8 +156,8 @@ export class Effects {
     const t = this.tracers[this.tracerNext]; this.tracerNext = (this.tracerNext + 1) % this.tracers.length;
     const len = from.distanceTo(to);
     t.from = from.clone(); t.dir = to.clone().sub(from).normalize(); t.d = 0; t.len = len; t.life = 1;
-    t.m.visible = true; t.m.lookAt(t.dir); t.m.scale.z = Math.min(6, len);
-    t.m.position.copy(from);
+    t.m.visible = true; t.m.scale.z = Math.min(6, len);
+    t.m.position.copy(from); t.m.lookAt(to);
   }
   fireAt(x, y, z, life = 25) {
     this.burning.push({ x, y, z, life });
