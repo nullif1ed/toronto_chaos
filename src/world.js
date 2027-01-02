@@ -13,12 +13,18 @@ const WOOD_SIDING = 4;
 function facadeAtlas() {
   const c = document.createElement('canvas'); c.width = 256 * STYLES; c.height = 512;
   const g = c.getContext('2d');
-  const noise = (x0, y0, n, a) => { for (let i = 0; i < n; i++) { g.fillStyle = `rgba(${Math.random() < 0.5 ? 0 : 255},${Math.random() < 0.5 ? 0 : 255},128,${a})`; g.fillRect(x0 + rand(0, 254), y0 + rand(0, 254), 2, 2); } };
+  // second map: green = roughness, blue = metalness, so only glass reflects sharply
+  const rm = document.createElement('canvas'); rm.width = c.width; rm.height = c.height;
+  const s = rm.getContext('2d'); s.fillStyle = 'rgb(0,235,0)'; s.fillRect(0, 0, rm.width, rm.height);
+  const noise = (x0, y0, n, a) => { for (let i = 0; i < n; i++) { const v = Math.random() < 0.5 ? 0 : 255; g.fillStyle = `rgba(${v},${v},${v},${a})`; g.fillRect(x0 + rand(0, 254), y0 + rand(0, 254), 2, 2); } };
   const pane = (x, y, w, h, broken) => {
     if (!broken) {
       const gr = g.createLinearGradient(x, y, x + w, y + h);
       gr.addColorStop(0, '#8fb0c4'); gr.addColorStop(0.45, '#3d5568'); gr.addColorStop(1, '#22313e');
       g.fillStyle = gr; g.fillRect(x, y, w, h);
+      // blinds and lit rooms break up the repetition
+      g.fillStyle = 'rgba(220,214,196,.35)'; if (Math.random() < 0.5) g.fillRect(x, y, w, h * rand(0.15, 0.55));
+      s.setTransform(g.getTransform()); s.fillStyle = 'rgb(0,18,215)'; s.fillRect(x, y, w, h);
       return;
     }
     g.fillStyle = '#0b0e11'; g.fillRect(x, y, w, h);
@@ -54,8 +60,25 @@ function facadeAtlas() {
     noise(256, 0, 1500, 0.08); noise(512, 0, 1500, 0.07); noise(768, 0, 3000, 0.1); noise(1024, 0, 1200, 0.07);
     g.restore();
   }
+  // grime toward the base of every storey and soft shadow under sills
+  for (const y0 of [0, 256]) {
+    const gr = g.createLinearGradient(0, y0, 0, y0 + 256);
+    gr.addColorStop(0, 'rgba(0,0,0,.18)'); gr.addColorStop(0.15, 'rgba(0,0,0,0)'); gr.addColorStop(0.75, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(30,24,18,.28)');
+    g.fillStyle = gr; g.fillRect(256, y0, 256 * 4, 256);
+  }
+  const map = new THREE.CanvasTexture(c), orm = new THREE.CanvasTexture(rm);
+  map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = orm.anisotropy = 8;
+  return { map, orm };
+}
+// Tiling surface detail for streets and ground, drawn once
+function surface(base, grain, draw, metres) {
+  const c = document.createElement('canvas'); c.width = c.height = 512;
+  const g = c.getContext('2d'); g.fillStyle = base; g.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 9000; i++) { g.fillStyle = Math.random() < 0.5 ? `rgba(0,0,0,${grain})` : `rgba(255,255,255,${grain * 0.7})`; const r = rand(1, 3.5); g.fillRect(rand(0, 512), rand(0, 512), r, r); }
+  for (let i = 0; i < 40; i++) { const x = rand(0, 512), y = rand(0, 512), r = rand(20, 90), gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, `rgba(${Math.random() < 0.5 ? '0,0,0' : '255,255,255'},.07)`); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2); }
+  draw?.(g);
   const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; t.repeat.setScalar(1 / metres);
   return t;
 }
 const uvRange = style => [(style + 0.012) / STYLES, (style + 0.988) / STYLES];
@@ -73,7 +96,8 @@ export class World {
     this.scene = scene; this.fx = fx; this.data = data;
     this.grid = new Grid(25);
     this.buildings = []; this.collapsing = []; this.levelled = 0; this.panelsBroken = 0;
-    this.mat = new THREE.MeshLambertMaterial({ map: facadeAtlas(), vertexColors: true, side: THREE.DoubleSide });
+    const atlas = facadeAtlas();
+    this.mat = new THREE.MeshStandardMaterial({ map: atlas.map, roughnessMap: atlas.orm, metalnessMap: atlas.orm, roughness: 1, metalness: 1, vertexColors: true, side: THREE.DoubleSide });
     // Back faces are the inside of a gutted building, so draw them dim.
     this.mat.onBeforeCompile = s => {
       s.fragmentShader = s.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n if(!gl_FrontFacing) gl_FragColor.rgb *= 0.35;');
@@ -116,32 +140,80 @@ export class World {
     }
     this.layer(pos, idx, color, order);
   }
-  layer(pos, idx, color, order) {
+  layer(pos, idx, style, order) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     const nrm = new Float32Array(pos.length); for (let i = 1; i < nrm.length; i += 3) nrm[i] = 1;
     g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    // world-space texture coordinates (metres)
+    const uv = new Float32Array(pos.length / 3 * 2);
+    for (let i = 0; i < uv.length / 2; i++) { uv[i * 2] = pos[i * 3]; uv[i * 2 + 1] = pos[i * 3 + 2]; }
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     g.setIndex(idx);
-    const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -order, polygonOffsetUnits: -order * 4 }));
+    const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, ...style, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -order, polygonOffsetUnits: -order * 4 }));
     m.receiveShadow = true;
     this.scene.add(m);
   }
 
+  // Painted stripes across the road where streets meet
+  crosswalks(streets, width) {
+    const ends = new Map();
+    for (const r of streets) r.p.forEach(([x, z], i) => {
+      const k = x + ',' + z;
+      if (!ends.has(k)) ends.set(k, []);
+      for (const j of [i - 1, i + 1]) if (r.p[j]) ends.get(k).push({ x, z, to: r.p[j], w: width(r), name: r.n });
+    });
+    const stripes = [];
+    for (const list of ends.values()) {
+      if (list.length < 3 || new Set(list.map(a => a.name)).size < 2) continue;
+      for (const a of list) {
+        const len = Math.hypot(a.to[0] - a.x, a.to[1] - a.z);
+        if (len < 14) continue;
+        const ux = (a.to[0] - a.x) / len, uz = (a.to[1] - a.z) / len, d = Math.max(...list.map(b => b.w)) / 2 + 2.5;
+        for (let o = -a.w / 2 + 0.6; o < a.w / 2 - 0.3; o += 1.2) {
+          const x = a.x + ux * d - uz * o, z = a.z + uz * d + ux * o;
+          stripes.push([[x - ux * 1.4, z - uz * 1.4], [x + ux * 1.4, z + uz * 1.4]]);
+        }
+      }
+    }
+    this.ribbons(stripes, () => 0.55, { color: 0xc9c9c4 }, 0.13, 8);
+  }
+  dashes(lines, offset) {
+    const out = [];
+    for (const r of lines) for (let i = 1; i < r.p.length; i++) {
+      const [ax, az] = r.p[i - 1], [bx, bz] = r.p[i], len = Math.hypot(bx - ax, bz - az) || 1, ux = (bx - ax) / len, uz = (bz - az) / len;
+      for (let s = 3; s < len - 5; s += 9) for (const side of [-offset, offset])
+        out.push([[ax + ux * s - uz * side, az + uz * s + ux * side], [ax + ux * (s + 3) - uz * side, az + uz * (s + 3) + ux * side]]);
+    }
+    return out;
+  }
+
   buildGround() {
     const d = this.data;
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(5000, 5000), new THREE.MeshLambertMaterial({ color: 0x8d8a83 }));
+    const slabs = g => { g.strokeStyle = 'rgba(40,36,32,.35)'; g.lineWidth = 3; for (let i = 0; i <= 512; i += 128) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 512); g.moveTo(0, i); g.lineTo(512, i); g.stroke(); } };
+    const asphalt = { map: surface('#46484a', 0.22, null, 14), roughness: 0.88 };
+    const walk = { map: surface('#a5a29b', 0.14, slabs, 6) };
+    const pavement = surface('#827f79', 0.18, slabs, 12);
+    const plane = new THREE.PlaneGeometry(5000, 5000);
+    pavement.repeat.set(5000 / 12, 5000 / 12);
+    const ground = new THREE.Mesh(plane, new THREE.MeshStandardMaterial({ map: pavement, roughness: 0.96 }));
     ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; this.scene.add(ground);
     this.water = d.water;
-    this.flat(d.parks, 0x5d7a3e, 0.02, 1);
-    this.flat(this.water, 0x2c5570, 0.04, 2);
+    this.flat(d.parks, { map: surface('#56682f', 0.3, null, 9), roughness: 1 }, 0.02, 1);
+    this.flat(this.water, { color: 0x1d3c4e, roughness: 0.08, metalness: 0.75 }, 0.04, 2);
     const foot = r => /footway|pedestrian/.test(r.k);
     const width = r => /motorway|trunk/.test(r.k) ? 13 : /primary|secondary/.test(r.k) ? 12 : /tertiary/.test(r.k) ? 10 : r.k === 'service' ? 5 : 8;
-    const streets = d.roads.filter(r => !foot(r));
-    this.ribbons(d.roads.filter(foot), () => 2.5, 0xaaa69c, 0.05, 3);
-    this.ribbons(streets.filter(r => r.k !== 'service'), r => width(r) + 6, 0xaeaba3, 0.06, 4);
-    this.ribbons(streets, width, 0x3b3d40, 0.08, 5);
-    this.ribbons(streets.filter(r => /primary|secondary|tertiary/.test(r.k)), () => 0.35, 0xd9b531, 0.1, 6);
-    this.ribbons(d.rails, () => 2.2, 0x4d433b, 0.12, 7);
+    const streets = d.roads.filter(r => !foot(r)), through = streets.filter(r => r.k !== 'service');
+    this.ribbons(d.roads.filter(foot), () => 2.5, walk, 0.05, 3);
+    this.ribbons(through, r => width(r) + 6.6, { color: 0xc6c2ba }, 0.055, 4); // curb stone
+    this.ribbons(through, r => width(r) + 6, walk, 0.06, 5);
+    this.ribbons(through, r => width(r) + 0.5, { color: 0x77756f }, 0.07, 6); // gutter
+    this.ribbons(streets, width, asphalt, 0.08, 7);
+    const major = streets.filter(r => /primary|secondary|tertiary/.test(r.k));
+    this.ribbons(major, () => 0.4, { color: 0xb08d2e, roughness: 0.8 }, 0.1, 8);
+    this.ribbons(this.dashes(major.filter(r => r.k !== 'tertiary'), 3), () => 0.14, { color: 0xb9b9b4 }, 0.11, 8);
+    this.crosswalks(through, width);
+    this.ribbons(d.rails, () => 1.5, { color: 0x5c5a57, roughness: 0.6, metalness: 0.4 }, 0.12, 9);
   }
 
   buildBuildings() {
@@ -205,7 +277,7 @@ export class World {
       b.slabs = [];
       for (let f = 0; f < b.floors; f++) {
         const y = b.base + (f + 1) * b.fh - (f === b.floors - 1 ? 0 : 0.15), n = pos.length / 3;
-        for (const [x, z] of b.p) vert(x, y, z, 0, 1, 0, (3.4 + (x % 8) / 50) / STYLES, 0.65 + (z % 8) / 40, f === b.floors - 1 ? roofCol : slabCol);
+        for (const [x, z] of b.p) vert(x, y, z, 0, 1, 0, 3.5 / STYLES, 0.75, f === b.floors - 1 ? roofCol : slabCol);
         for (const [i, j, k] of tris) {
           const cr = (b.p[j][0] - b.p[i][0]) * (b.p[k][1] - b.p[i][1]) - (b.p[j][1] - b.p[i][1]) * (b.p[k][0] - b.p[i][0]);
           idx.push(n + i, n + (cr < 0 ? j : k), n + (cr < 0 ? k : j));
@@ -268,11 +340,21 @@ export class World {
         if (inPoly(x, z, p) && !this.buildingAt(x, z)) spots.push({ x, z, s: rand(0.7, 1.3), dead: false });
       }
     }
-    const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.25, 0.4, 3, 6).translate(0, 1.5, 0), new THREE.MeshLambertMaterial({ color: 0x5a4330 }), spots.length);
-    const crown = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(2.4, 1).translate(0, 4.6, 0), new THREE.MeshLambertMaterial({ color: 0x47692f, flatShading: true }), spots.length);
-    const o = new THREE.Object3D();
-    spots.forEach((t, i) => { o.position.set(t.x, 0, t.z); o.scale.setScalar(t.s); o.rotation.y = rand(0, 6); o.updateMatrix(); trunk.setMatrixAt(i, o.matrix); crown.setMatrixAt(i, o.matrix); });
-    crown.castShadow = true;
+    const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.16, 0.34, 3.6, 7).translate(0, 1.8, 0), new THREE.MeshStandardMaterial({ color: 0x4a382a, roughness: 1 }), spots.length);
+    // a crown of many small leaf clusters reads far better than one solid ball
+    const leaf = new THREE.OctahedronGeometry(1.15), parts = [];
+    for (let i = 0; i < 36; i++) {
+      const u = rand(-1, 1), a = rand(0, Math.PI * 2), r = Math.cbrt(Math.random()), q = Math.sqrt(1 - u * u);
+      parts.push(leaf.clone().rotateX(rand(0, 6)).rotateY(rand(0, 6)).scale(rand(0.4, 0.8), rand(0.2, 0.45), rand(0.4, 0.8)).translate(Math.cos(a) * q * r * 2.5, 4.9 + u * r * 2, Math.sin(a) * q * r * 2.5));
+    }
+    const foliage = new THREE.BufferGeometry(), pos = [];
+    for (const p of parts) pos.push(...p.attributes.position.array);
+    foliage.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    foliage.computeVertexNormals();
+    const crown = new THREE.InstancedMesh(foliage, new THREE.MeshStandardMaterial({ color: 0x4c6630, roughness: 1, side: THREE.DoubleSide }), spots.length);
+    const o = new THREE.Object3D(), tint = new THREE.Color();
+    spots.forEach((t, i) => { o.position.set(t.x, 0, t.z); o.scale.setScalar(t.s); o.rotation.y = rand(0, 6); o.updateMatrix(); trunk.setMatrixAt(i, o.matrix); crown.setMatrixAt(i, o.matrix); crown.setColorAt(i, tint.setHSL(0, 0, rand(0.55, 1))); });
+    crown.castShadow = trunk.castShadow = true;
     this.scene.add(trunk, crown);
     this.trees = { spots, trunk, crown };
   }

@@ -58,7 +58,7 @@ class Forces extends Pedestrians {
   }
   // Frightened-civilian reactions do not apply
   scare() {}
-  clear() { for (const p of this.list) { p.state = 'off'; p.pos.set(0, -50, 0); this.hide(p); } this.mesh.instanceMatrix.needsUpdate = true; }
+  clear() { for (const p of this.list) { p.state = 'off'; p.pos.set(0, -50, 0); this.hide(p); } this.mesh.instanceMatrix.needsUpdate = this.heads.instanceMatrix.needsUpdate = true; }
 }
 
 export class Response {
@@ -237,7 +237,7 @@ export class Response {
       }
       f.render(p);
     }
-    f.mesh.instanceMatrix.needsUpdate = true;
+    f.mesh.instanceMatrix.needsUpdate = f.heads.instanceMatrix.needsUpdate = true;
   }
 
   update(dt, player) {
