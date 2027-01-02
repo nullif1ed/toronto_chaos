@@ -4,6 +4,8 @@ import { MATERIALS } from './materials.js';
 import { Props } from './props.js';
 import { roadWidth, isElevated } from './roads.js';
 import { landmark } from './landmarks.js';
+import { Bridges } from './bridges.js';
+import { makeFrame, furnish, framed, standing, stability, buckle, lift, instances } from './structure.js';
 
 // Inside a footprint, not counting courtyards
 const contains = (b, x, z) => inPoly(x, z, b.p) && !b.holes?.some(h => inPoly(x, z, h));
@@ -55,7 +57,7 @@ function facadeAtlas(assets) {
       s.setTransform(g.getTransform()); s.fillStyle = 'rgb(0,18,215)'; s.fillRect(x, y, w, h);
       return;
     }
-    g.fillStyle = '#0b0e11'; g.fillRect(x, y, w, h);
+    g.clearRect(x, y, w, h);
     g.fillStyle = '#9ec4d6'; // shards left in the frame
     for (let i = 0; i < 12; i++) {
       const side = i % 4, t = rand(0, 1);
@@ -182,7 +184,7 @@ export class World {
     this.grid = new Grid(25);
     this.buildings = []; this.collapsing = []; this.slabsFalling = []; this.levelled = 0; this.panelsBroken = 0;
     const atlas = facadeAtlas(this.assets);
-    this.mat = new THREE.MeshStandardMaterial({ map: atlas.map, roughnessMap: atlas.orm, metalnessMap: atlas.orm, roughness: 1, metalness: 1, vertexColors: true, side: THREE.DoubleSide });
+    this.mat = new THREE.MeshStandardMaterial({ map: atlas.map, roughnessMap: atlas.orm, metalnessMap: atlas.orm, roughness: 1, metalness: 1, vertexColors: true, side: THREE.DoubleSide, alphaTest: 0.5 });
     if (atlas.normal) this.mat.normalMap = atlas.normal;
     // Back faces are the inside of a gutted building, so draw them dim.
     this.mat.onBeforeCompile = s => {
@@ -192,6 +194,7 @@ export class World {
     this.buildBuildings();
     this.buildTower();
     this.buildColumns();
+    this.bridges = new Bridges(scene, data, fx, roads, (x, z) => !!this.buildingAt(x, z));
     this.buildTrees();
     this.props = new Props(scene, this, fx);
   }
@@ -312,7 +315,6 @@ export class World {
     this.crosswalks(through, roadWidth);
     this.stopLines();
     this.ribbons(d.rails, () => 1.5, { color: 0x5c5a57, roughness: 0.6, metalness: 0.4 }, 0.12, 9);
-    this.elevated(d.roads.filter(isElevated), asphalt);
   }
 
   stopLines() {
@@ -325,29 +327,6 @@ export class World {
       lines.push([[x + out.dz * 0.3, z - out.dx * 0.3], [x + out.dz * w, z - out.dx * w]]);
     }
     this.ribbons(lines, () => 0.4, { color: 0xc9c9c4 }, 0.13, 8);
-  }
-
-  // Expressways such as the Gardiner stay up on a deck with columns.
-  elevated(list, asphalt) {
-    if (!list.length) return;
-    this.ribbons(list, r => roadWidth(r) + 1.6, { color: 0x8d8a84 }, 8.6, 1);
-    this.ribbons(list, roadWidth, { color: 0x3c3e40, roughness: 0.9 }, 9.05, 2);
-    const spots = [];
-    for (const r of list) {
-      let run = 12;
-      for (let i = 1; i < r.p.length; i++) {
-        const a = r.p[i - 1], b = r.p[i], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-        for (run += len; run > 28; run -= 28) {
-          const t = Math.max(0, 1 - (run - 28) / (len || 1)), x = a[0] + (b[0] - a[0]) * t, z = a[1] + (b[1] - a[1]) * t;
-          if (!this.roads.onRoad(x, z, 1.2)) spots.push([x, z]);
-        }
-      }
-    }
-    const columns = new THREE.InstancedMesh(new THREE.BoxGeometry(1.6, 8.6, 1.6).translate(0, 4.3, 0), new THREE.MeshStandardMaterial({ color: 0x9a968e, roughness: 0.9 }), Math.max(1, spots.length));
-    const o = new THREE.Object3D();
-    spots.forEach(([x, z], i) => { o.position.set(x, 0, z); o.updateMatrix(); columns.setMatrixAt(i, o.matrix); });
-    columns.castShadow = columns.receiveShadow = true;
-    this.scene.add(columns);
   }
 
   buildBuildings() {
@@ -385,7 +364,7 @@ export class World {
       const tint = known ? new THREE.Color(known.color) : mapped ? mapped.lerp(new THREE.Color(0xffffff), 0.25) : new THREE.Color(tones[Math.floor(chance() * tones.length)]);
       const roofTint = cssColor(src.rc) || (known?.roof ? new THREE.Color(known.roof) : null);
       const b = { p, holes, cx, cz, h: wallTop, rise, roof: src.r, roofTint, base, floors, fh, edges, segs, style, mat, tint, name: src.n, dead: false,
-        hp: new Float32Array(segs * floors).fill(MATERIALS[mat].hp), glazed: new Uint8Array(segs * floors).fill(1), alive: new Array(floors).fill(segs),
+        hp: new Float32Array(segs * floors).fill(MATERIALS[mat].hp), glazed: new Uint8Array(segs * floors).fill(1),
         x0: Math.min(...p.map(q => q[0])), x1: Math.max(...p.map(q => q[0])),
         z0: Math.min(...p.map(q => q[1])), z1: Math.max(...p.map(q => q[1])) };
       this.buildings.push(b);
@@ -594,11 +573,18 @@ export class World {
         else { pos.x = qx + dx / d * radius; pos.z = qz + dz / d * radius; }
         hit = { b, x: qx, z: qz };
       }
+      if (b.frame) for (let i = 0; i < b.frame.supports.length; i++) {
+        const c = b.frame.supports[i];
+        if (c.kind === 'wall' || !standing(b, floor, i)) continue;
+        const dx = pos.x - c.x, dz = pos.z - c.z, d = Math.hypot(dx, dz), min = radius + (c.kind === 'core' ? c.len / 2 : c.r);
+        if (d < min && d > 1e-3) { pos.x = c.x + dx / d * min; pos.z = c.z + dz / d * min; hit = { b, x: c.x, z: c.z }; }
+      }
     }
     if (this.tower && !this.tower.dead && y < 340) {
       const dx = pos.x - this.tower.x, dz = pos.z - this.tower.z, d = Math.hypot(dx, dz), r = this.tower.r + radius;
       if (d < r) { pos.x = this.tower.x + dx / (d || 1) * r; pos.z = this.tower.z + dz / (d || 1) * r; hit = { x: pos.x, z: pos.z }; }
     }
+    hit = this.bridges.collide(pos, radius, y) || hit;
     return hit;
   }
 
@@ -626,6 +612,19 @@ export class World {
         if (!b.hp[f * b.segs + e.first + n]) continue;
         best = t; hit = { b, e, f, s: n };
       }
+      const fr = b.frame, flat2 = d.x * d.x + d.z * d.z;
+      if (fr && flat2 > 1e-6) for (let i = 0; i < fr.supports.length; i++) {
+        const c = fr.supports[i];
+        if (c.kind === 'wall') continue;
+        const r = c.kind === 'core' ? c.len / 2 : c.r + 0.1, wx = o.x - c.x, wz = o.z - c.z;
+        const half = wx * d.x + wz * d.z, disc = half * half - flat2 * (wx * wx + wz * wz - r * r);
+        if (disc < 0) continue;
+        const t = (-half - Math.sqrt(disc)) / flat2;
+        if (t <= 0 || t >= best) continue;
+        const y = o.y + d.y * t, f = Math.floor((y - b.base) / b.fh);
+        if (y < b.base || y > b.h || f >= b.floors || !standing(b, f, i)) continue;
+        best = t; hit = { b, col: i, f };
+      }
       if (d.y < -1e-4) {
         const t = (b.h - o.y) / d.y;
         if (t > 0 && t < best && !b.slabs[b.floors - 1].gone && contains(b, o.x + d.x * t, o.z + d.z * t)) { best = t; hit = { b }; }
@@ -640,7 +639,36 @@ export class World {
         if (inside) { best = t; hit = { special: obj }; break; }
       }
     }
+    const deck = this.bridges.raycast(o, d, best);
+    if (deck) { best = deck.t; hit = { special: deck.special }; }
     return hit ? { ...hit, t: best, point: new THREE.Vector3(o.x + d.x * best, o.y + d.y * best, o.z + d.z * best) } : null;
+  }
+
+  // Columns, core, floor beams and furnishings, built when a building is first opened
+  open(b) {
+    if (b.frame || b.dead) return b.frame;
+    b.frame = makeFrame(b);
+    this.scene.add(furnish(b));
+    return b.frame;
+  }
+  // Damage one column or core wall; true if that was the end of it
+  hurtSupport(b, f, i, dmg) {
+    const fr = b.frame, k = f * fr.supports.length + i, s = fr.supports[i];
+    if (s.kind === 'wall' || !(fr.hp[k] > 0)) return false;
+    if ((fr.hp[k] -= dmg) > 0) return false;
+    buckle(b, f, i);
+    const y = b.base + (f + 0.5) * b.fh, color = MATERIALS[b.mat].debris;
+    for (let n = 0; n < 6; n++) this.fx.debris.add(s.x, y + rand(-1.5, 1.5), s.z, rand(0.15, 0.6), rand(0.15, 0.6), rand(0.15, 0.6), color, rand(-5, 5), rand(-1, 4), rand(-5, 5));
+    this.fx.dust(s.x, y, s.z, 2.5, 1);
+    this.panelsBroken++;
+    return true;
+  }
+  // Can floor f still hold up what is above it?
+  check(b, f) {
+    if (b.dead || f >= b.floors || !b.frame) return false;
+    const fail = stability(b, f);
+    if (fail) this.collapse(b, f, null, fail.tip);
+    return !!fail;
   }
 
   zero(geo, start, count) {
@@ -652,7 +680,8 @@ export class World {
   breakPanel(b, f, e, s, from, debris = 1) {
     const i = f * b.segs + e.first + s;
     if (!b.hp[i]) return;
-    b.hp[i] = 0; b.alive[f]--; this.panelsBroken++;
+    this.open(b);
+    b.hp[i] = 0; this.panelsBroken++;
     // solid walls come away as slabs; curtain walls burst into glass
     if (debris && b.style !== 0) this.dropSlab(b, e, b.wallStart + i * 4, from);
     this.zero(b.geo, b.wallStart + i * 4, 4);
@@ -714,6 +743,7 @@ export class World {
   shatter(b, f, e, s) {
     const i = f * b.segs + e.first + s;
     if (!b.glazed[i]) return;
+    this.open(b);
     b.glazed[i] = 0;
     this.onGlass?.(e.a[0], e.a[1]);
     const uv = b.geo.attributes.uv, start = b.wallStart + i * 4;
@@ -725,17 +755,20 @@ export class World {
     }
   }
 
-  // A bullet hitting one wall section.
+  // A bullet hitting one wall section or column.
   strike(hit, w) {
-    const { b, e, f, s } = hit;
+    const { b, e, f, s, col } = hit, m = MATERIALS[b.mat];
+    if (col !== undefined) {
+      if (w.pen >= m.pen && this.hurtSupport(b, f, col, w.dmg)) this.check(b, f);
+      return;
+    }
     if (!e) return; // roofs absorb small arms
-    const i = f * b.segs + e.first + s, m = MATERIALS[b.mat];
+    const i = f * b.segs + e.first + s;
     this.shatter(b, f, e, s);
     if (!b.hp[i] || w.pen < m.pen) return; // ricochets off masonry and steel
     if (b.hp[i] > w.dmg) { b.hp[i] -= w.dmg; return; }
     this.breakPanel(b, f, e, s, null);
-    const fail = this.failure(b, f);
-    if (fail) this.collapse(b, f, fail.lean);
+    this.check(b, f);
   }
 
   // Explosive damage: w = { radius, pen, dmg }.
@@ -770,13 +803,21 @@ export class World {
           }
         }
       }
-      for (let f = f0; f <= f1; f++) {
-        const fail = this.failure(b, f);
-        if (fail) { this.collapse(b, f, fail.lean); break; }
+      // columns and core walls take the blast too, behind the cladding or not
+      if (pen >= m.pen && x > b.x0 - radius && x < b.x1 + radius && z > b.z0 - radius && z < b.z1 + radius && this.open(b)) {
+        b.frame.supports.forEach((c, i) => {
+          const flat = Math.hypot(c.x - x, c.z - z) - (c.kind === 'core' ? c.len / 2 : 0);
+          for (let f = f0; f <= f1 && flat < radius; f++) {
+            const dist = Math.hypot(Math.max(0, flat), Math.max(0, Math.abs(b.base + (f + 0.5) * b.fh - y) - b.fh / 2));
+            if (dist < radius) this.hurtSupport(b, f, i, dist < radius * 0.6 ? dmg : dmg * rand(0.2, 0.6));
+          }
+        });
+        for (let f = f0; f <= f1; f++) if (this.check(b, f)) break;
       }
     }
     this.damageTower(point, w);
     this.damageColumns(point, w);
+    this.bridges.damage(point, w);
     this.props.damage(point, w);
     const tr = this.trees; let changed = false;
     if (radius > 2.5 && y < 10) tr.spots.forEach((t, i) => {
@@ -788,23 +829,6 @@ export class World {
       }
     });
     if (changed) tr.trunk.instanceMatrix.needsUpdate = tr.crown.instanceMatrix.needsUpdate = true;
-  }
-
-  // A floor gives way when most of its supports are gone, or when the loss is
-  // so one-sided that what remains is no longer under the weight above it.
-  failure(b, f) {
-    const left = b.alive[f] / b.segs;
-    if (left >= 0.7) return null;
-    let x = 0, z = 0, ax = 0, az = 0;
-    for (const e of b.edges) for (let s = 0; s < e.n; s++) {
-      const t = (s + 0.5) / e.n, px = e.a[0] + (e.b[0] - e.a[0]) * t, pz = e.a[1] + (e.b[1] - e.a[1]) * t;
-      ax += px / b.segs; az += pz / b.segs;
-      if (b.hp[f * b.segs + e.first + s]) { x += px; z += pz; }
-    }
-    const n = b.alive[f] || 1, dx = ax - x / n, dz = az - z / n;
-    const size = Math.sqrt(Math.abs(signedArea(b.p))) / 2 || 1, off = Math.hypot(dx, dz) / size;
-    if (off > 0.25) return { lean: [dx / Math.hypot(dx, dz), dz / Math.hypot(dx, dz)] };
-    return left < 0.45 ? { lean: null } : null;
   }
 
   // The CN Tower stands on its base: only heavy hits low down cut into it.
@@ -830,12 +854,15 @@ export class World {
     t.dir = Math.atan2(angles.reduce((s, a) => s + Math.sin(a), 0), angles.reduce((s, a) => s + Math.cos(a), 0));
   }
 
-  // Everything from floor f upward comes down, tipping toward the lost supports.
-  collapse(b, f, lean = null) {
+  // Everything from floor f upward comes down. With `tip` the upper part rotates about
+  // the edge of the supports still standing; otherwise it drops onto what is below.
+  collapse(b, f, lean = null, tip = null) {
     if (b.dead || f >= b.floors) return;
+    this.open(b);
     // A small mass breaking off up high only takes the top with it. A large one
-    // crushes everything underneath and the whole building comes down.
-    const partial = f > 0 && b.floors - f < Math.max(3, b.floors * 0.25);
+    // crushes everything underneath and the whole building comes down. A toppling top
+    // leaves the floors under the break standing.
+    const partial = f > 0 && (!!tip || b.floors - f < Math.max(3, b.floors * 0.25));
     if (!partial) { f = 0; b.dead = true; this.levelled++; }
     const cut = b.base + f * b.fh;
     // the falling mass is cut into blocks of storeys, which are crushed in turn
@@ -844,6 +871,7 @@ export class World {
     const heap = partial ? 0 : clamp((b.h - b.base) * 0.08, 1, 6);
     const away = lean || [rand(-1, 1), rand(-1, 1)], l = Math.hypot(...away) || 1;
     this.collapsing.push({ blocks, b: { ...b }, partial, v: 2, sunk: 0, t: 0, heap, lx: away[0] / l, lz: away[1] / l,
+      tip: tip && { x: tip.x, y: cut, z: tip.z, h: Math.max(4, b.h - cut), over: tip.over, angle: 0, spin: 0, axis: new THREE.Vector3(tip.dz, 0, -tip.dx).normalize() },
       // a part that breaks off up high topples clear of the walls below
       drift: partial ? 5 : lean ? 1.6 : 0.4 });
     // the dome rests on the stadium's main structure
@@ -863,9 +891,9 @@ export class World {
     }
     // Upper sections modelled as separate parts lose their support too.
     for (const o of [...this.grid.query(b.x0, b.z0, b.x1, b.z1)])
-      if (o !== b && !o.dead && o.base > 0 && o.base >= cut - 2 && o.base <= b.h + 2 && inPoly(o.cx, o.cz, b.p)) this.collapse(o, 0);
+      if (o !== b && !o.dead && o.base > 0 && o.base >= cut - 2 && o.base <= b.h + 2 && inPoly(o.cx, o.cz, b.p)) this.collapse(o, 0, lean, tip);
     if (partial) { b.h = cut; b.floors = f; } // the floor below is now the top
-    else this.onCollapse?.(b);
+    if (!partial || tip) this.onCollapse?.(b);
   }
 
   // Storeys [lo, hi) of a building as one falling mesh
@@ -888,12 +916,14 @@ export class World {
     for (const [name, arr, size] of [['position', pos, 3], ['normal', nrm, 3], ['uv', uv, 2], ['color', col, 3]]) g.setAttribute(name, new THREE.Float32BufferAttribute(arr, size));
     g.setIndex(idx);
     const mesh = new THREE.Mesh(g, this.mat); mesh.position.set(b.cx, y0, b.cz); mesh.castShadow = true;
+    const inside = lift(b, lo, hi);
+    if (inside.length) mesh.add(instances(inside, mesh.position));
     this.scene.add(mesh);
-    return { mesh, x: b.cx, y: y0, z: b.cz, sx: rand(-0.09, 0.09), sz: rand(-0.09, 0.09), area: Math.abs(signedArea(b.p)) };
+    return { mesh, height: (hi - lo) * b.fh, x: b.cx, y: y0, z: b.cz, sx: rand(-0.09, 0.09), sz: rand(-0.09, 0.09), area: Math.abs(signedArea(b.p)) };
   }
   // A block of storeys reaching the heap breaks apart
-  crush(c, block) {
-    const b = c.b, { x, z } = block.mesh.position, ox = x - block.x, oz = z - block.z;
+  crush(c, block, at = block.mesh.position) {
+    const b = c.b, { x, z } = at, ox = x - block.x, oz = z - block.z;
     const n = clamp(block.area / 18, 10, 90);
     for (let i = 0; i < n; i++) {
       const px = rand(b.x0, b.x1), pz = rand(b.z0, b.z1);
@@ -909,25 +939,49 @@ export class World {
       this.fx.smoke.emit({ x: block.x + ox + Math.cos(a) * r, y: rand(1, 5), z: block.z + oz + Math.sin(a) * r, vx: Math.cos(a) * speed, vy: rand(0.5, 3), vz: Math.sin(a) * speed,
         r: g, g: g * 0.95, b: g * 0.88, a: 0.7, s: clamp(r * 0.5, 3, 10), grow: 6, drag: 0.9, life: rand(3, 7) });
     }
+    for (const child of [...block.mesh.children]) child.dispose();
     this.scene.remove(block.mesh);
     if (block.mesh !== this.dome) block.mesh.geometry.dispose();
     this.onImpact?.({ x: block.x + ox, y: 1, z: block.z + oz }, r);
   }
 
+  // A rigid top section pivoting on its hinge: slow at first, then faster as its weight
+  // swings out, while the hinge itself gives way and lets it drop.
+  topple(c, dt) {
+    const t = c.tip, up = new THREE.Vector3(), centre = new THREE.Vector3();
+    c.t += dt;
+    t.spin += Math.min(1.4, 21 / t.h * (Math.sin(t.angle) + 2 * t.over / t.h * Math.cos(t.angle)) + 0.02) * dt;
+    t.angle += t.spin * dt;
+    if (t.angle > 0.15) { c.v += 9 * dt * Math.min(1, (t.angle - 0.15) * 2.5); c.sunk += c.v * dt; }
+    const q = new THREE.Quaternion().setFromAxisAngle(t.axis, t.angle);
+    c.blocks = c.blocks.filter(k => {
+      k.mesh.position.set(k.x - t.x, k.y - t.y, k.z - t.z).applyQuaternion(q).add(up.set(t.x, t.y - c.sunk, t.z));
+      k.mesh.quaternion.copy(q);
+      centre.set(0, k.height / 2, 0).applyQuaternion(q).add(k.mesh.position);
+      if (centre.y > c.heap + Math.min(5, k.height / 2) && t.angle < 1.55) return true;
+      this.crush(c, k, centre);
+      // what lands on the neighbours damages them
+      if (!contains(c.b, centre.x, centre.z)) this.damage(new THREE.Vector3(centre.x, Math.max(2, centre.y), centre.z), { radius: clamp(Math.sqrt(k.area) * 0.4, 3, 9), pen: 4, dmg: 90 });
+      return false;
+    });
+  }
+
   update(dt) {
     this.updateSlabs(dt);
+    this.bridges.update(dt, this.onImpact);
     if (this.ripples) { this.ripples.offset.x += dt * 0.012; this.ripples.offset.y += dt * 0.007; }
     for (const c of this.collapsing) {
-      c.v += 10 * dt; c.sunk += c.v * dt; c.t += dt;
       const b = c.b, w = b.x1 - b.x0, dp = b.z1 - b.z0;
-      c.blocks.forEach((k, i) => {
+      if (c.tip) this.topple(c, dt);
+      else { c.v += 10 * dt; c.sunk += c.v * dt; c.t += dt; }
+      if (!c.tip) c.blocks.forEach((k, i) => {
         const slide = c.drift * c.t * c.t * (1 + i * 0.25);
         k.mesh.position.set(k.x + c.lx * slide, k.y - c.sunk, k.z + c.lz * slide);
         const lean = Math.min(0.5, c.t * c.t * 0.04 * c.drift);
         k.mesh.rotation.set(k.sx * c.t + c.lz * lean, 0, k.sz * c.t - c.lx * lean);
       });
       // the lowest block is crushed as it meets the heap, which slows the rest
-      while (c.blocks.length && c.blocks[0].y - c.sunk <= c.heap) { this.crush(c, c.blocks.shift()); c.v *= 0.8; }
+      while (!c.tip && c.blocks.length && c.blocks[0].y - c.sunk <= c.heap) { this.crush(c, c.blocks.shift()); c.v *= 0.8; }
       for (let i = 0; i < 3; i++) {
         const side = Math.random() < 0.5;
         const x = side ? rand(b.x0, b.x1) : pick([b.x0, b.x1]), z = side ? pick([b.z0, b.z1]) : rand(b.z0, b.z1);

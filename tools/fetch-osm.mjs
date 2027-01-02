@@ -5,23 +5,23 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 // bbox: [south, west, north, east]. spawns: [label, OSM name pattern, fallback lat, fallback lon]
 const CITIES = {
-  toronto: { bbox: [43.6385, -79.3945, 43.6575, -79.3745], spawns: [
+  toronto: { bbox: [43.6360, -79.4010, 43.6630, -79.3640], spawns: [
     ['Union Station', /^Union Station$/, 43.6453, -79.3806], ['CN Tower', /^CN Tower$/, 43.6426, -79.3871], ['Rogers Centre', /^Rogers Centre$/, 43.6414, -79.3894],
     ['City Hall / Nathan Phillips Square', /^Nathan Phillips Square$/, 43.6525, -79.3835], ['Yonge & Dundas (Sankofa Square)', /^(Sankofa|Yonge.Dundas) Square$/, 43.6561, -79.3802],
     ['Scotiabank Arena', /^Scotiabank Arena$/, 43.6435, -79.3791], ['St. Lawrence Market', /^St\.? Lawrence Market/, 43.6487, -79.3716]] },
-  vancouver: { bbox: [49.2780, -123.1260, 49.2920, -123.1060], spawns: [
+  vancouver: { bbox: [49.2730, -123.1350, 49.2930, -123.1020], spawns: [
     ['Canada Place', /^Canada Place$/, 49.2888, -123.1111], ['Waterfront Station', /^Waterfront( Station)?$/, 49.2857, -123.1115], ['Vancouver Art Gallery', /^Vancouver Art Gallery$/, 49.2830, -123.1207],
     ['BC Place', /^BC Place/, 49.2767, -123.1119], ['Rogers Arena', /^Rogers Arena$/, 49.2778, -123.1089], ['Victory Square', /^Victory Square/, 49.2822, -123.1105]] },
-  montreal: { bbox: [45.4950, -73.5790, 45.5100, -73.5550], spawns: [
+  montreal: { bbox: [45.4930, -73.5820, 45.5130, -73.5500], spawns: [
     ['Place Ville Marie', /^(1 )?Place Ville.Marie$/, 45.5017, -73.5686], ['Centre Bell', /^Centre Bell$/, 45.4960, -73.5693], ['Place des Arts', /^Place des Arts$/, 45.5080, -73.5668],
     ['Notre-Dame Basilica', /^Basilique Notre-Dame/, 45.5045, -73.5561], ['Square Dorchester', /^Square Dorchester$/, 45.4994, -73.5708], ['Complexe Desjardins', /^Complexe Desjardins$/, 45.5075, -73.5640]] },
-  ottawa: { bbox: [45.4160, -75.7090, 45.4300, -75.6890], spawns: [
+  ottawa: { bbox: [45.4130, -75.7120, 45.4330, -75.6860], spawns: [
     ['Parliament Hill', /^(Parliament Hill|Centre Block)/, 45.4236, -75.7009], ['National War Memorial', /^National War Memorial$/, 45.4236, -75.6955], ['Château Laurier', /Château Laurier/, 45.4255, -75.6950],
     ['ByWard Market', /^ByWard Market( Building)?$/, 45.4275, -75.6920], ['Rideau Centre', /Rideau Centre$/, 45.4251, -75.6919], ['Supreme Court', /^Supreme Court of Canada/, 45.4219, -75.7054]] },
-  newyork: { bbox: [40.7020, -74.0190, 40.7160, -74.0010], spawns: [
+  newyork: { bbox: [40.7010, -74.0200, 40.7220, -73.9960], spawns: [
     ['One World Trade Center', /^One World Trade Center$/, 40.7127, -74.0134], ['Wall Street / Stock Exchange', /^New York Stock Exchange/, 40.7069, -74.0113], ['City Hall', /^(New York )?City Hall$/, 40.7128, -74.0060],
     ['Battery Park', /^(The )?Battery( Park)?$/, 40.7033, -74.0170], ['Trinity Church', /^Trinity Church/, 40.7081, -74.0122], ['Brooklyn Bridge approach', /^Brooklyn Bridge$/, 40.7115, -74.0040]] },
-  chicago: { bbox: [41.8750, -87.6360, 41.8890, -87.6170], spawns: [
+  chicago: { bbox: [41.8700, -87.6400, 41.8930, -87.6140], spawns: [
     ['Willis Tower', /^Willis Tower$/, 41.8789, -87.6352], ['Millennium Park / Cloud Gate', /^Cloud Gate$/, 41.8827, -87.6233], ['Art Institute', /^(The )?Art Institute of Chicago$/, 41.8796, -87.6237],
     ['Daley Plaza', /^(Richard J\. )?Daley Plaza$/, 41.8839, -87.6301], ['Chicago Theatre', /^Chicago Theatre$/, 41.8855, -87.6275], ['DuSable Bridge', /^DuSable Bridge$/, 41.8887, -87.6244]] },
 };
@@ -85,7 +85,7 @@ async function build(city) {
 );out body geom qt;`);
   const named = await overpass(city, `[out:json][timeout:120];(${spawns.map(s => `nwr["name"~"${s[1].source.replace(/\\/g, '\\\\')}"](${S - 0.002},${W - 0.002},${N + 0.002},${E + 0.002});`).join('')});out tags center qt;`);
 
-  const columns = [], outlines = [], parts = [], roads = [], rails = [], parks = [], water = [], shore = [];
+  const columns = [], outlines = [], parts = [], roads = [], rails = [], railBridges = [], parks = [], water = [], shore = [];
   const points = { stops: [], signals: [], lamps: [], benches: [], shelters: [], bins: [], trees: [] };
   for (const el of elements) {
     const t = el.tags || {};
@@ -124,12 +124,14 @@ async function build(city) {
         (t['building:part'] && !t.building ? parts : outlines).push(o);
       }
     } else if (t.highway) {
-      if ((t.tunnel && t.tunnel !== 'no') || t.indoor === 'yes' || num(t.layer) < 0 || num(t.level) < 0 || t.area === 'yes' || t.covered === 'yes') continue;
+      // enclosed walkways are usually tagged indoor, but a bridge is one we can see
+      const bridge = t.bridge && t.bridge !== 'no', enclosed = t.indoor === 'yes' || t.covered === 'yes';
+      if ((t.tunnel && t.tunnel !== 'no') || num(t.layer) < 0 || num(t.level) < 0 || t.area === 'yes' || (enclosed && !bridge)) continue;
       if (!/^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|service|pedestrian|footway|living_street)(_link)?$/.test(t.highway)) continue;
       const lanes = num(t.lanes), width = num(t.width) ?? (lanes ? lanes * 3.3 : undefined);
       roads.push({ p: line(el.geometry), k: t.highway.replace('_link', ''), n: t.name, o: t.oneway === 'yes' ? 1 : t.oneway === '-1' ? -1 : undefined,
-        w: width && width > 2 && width < 35 ? Math.round(width * 10) / 10 : undefined, br: t.bridge && t.bridge !== 'no' ? num(t.layer) ?? 1 : undefined });
-    } else if (t.railway) { if (!t.tunnel && !(num(t.layer) < 0)) rails.push(line(el.geometry)); }
+        w: width && width > 2 && width < 35 ? Math.round(width * 10) / 10 : undefined, br: bridge ? num(t.layer) ?? 1 : undefined, cov: bridge && enclosed ? 1 : undefined });
+    } else if (t.railway) { if (!t.tunnel && !(num(t.layer) < 0)) (t.bridge && t.bridge !== 'no' ? railBridges : rails).push(line(el.geometry)); }
     else if (t.leisure) parks.push(...(el.type === 'way' ? stitch([line(el.geometry)]) : outers));
     else if (t.natural === 'water') water.push(...(el.type === 'way' ? stitch([line(el.geometry)]) : outers));
     else if (t.natural === 'coastline') shore.push(line(el.geometry));
@@ -169,7 +171,7 @@ async function build(city) {
   const file = new URL(`../data/${city}.json`, import.meta.url);
   if (process.env.WATER_ONLY) return writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file)), water: wet }));
   const out = { attribution: '© OpenStreetMap contributors (ODbL)', bbox: { s: S, w: W, n: N, e: E }, origin: [LAT0, LON0], half,
-    spawns: spots, buildings, columns, roads, rails, parks, water: wet, ...points };
+    spawns: spots, buildings, columns, roads, rails, railBridges, parks, water: wet, ...points };
   writeFileSync(file, JSON.stringify(out));
   console.log(city, JSON.stringify({ buildings: buildings.length, estimatedHeight: buildings.filter(x => x.est).length, holes: buildings.filter(x => x.holes).length,
     roads: roads.length, ...Object.fromEntries(Object.entries(points).map(([k, v]) => [k, v.length])), spawnsFromOSM: spots.filter(s => s.found).length + '/' + spots.length }));

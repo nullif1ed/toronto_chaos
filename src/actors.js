@@ -5,7 +5,26 @@ const V = THREE.Vector3;
 const m4 = new THREE.Matrix4(), ax = new V(), ay = new V(), az = new V(), mid = new V();
 const color = new THREE.Color();
 const HEAD = 0, CHEST = 1, HIP = 2, LH = 3, RH = 4, LF = 5, RF = 6;
-const LIMBS = [[CHEST, HEAD, 0.28, 0.28], [HIP, CHEST, 0.46, 0.26], [CHEST, LH, 0.13, 0.13], [CHEST, RH, 0.13, 0.13], [HIP, LF, 0.18, 0.18], [HIP, RF, 0.18, 0.18]];
+// each figure: 11 rounded segments, 4 rounded bits (head, hair, hands) and 2 shoes
+const SEGMENTS = 11, ROUNDS = 4;
+const HAIR = [0x1a130e, 0x3b2616, 0x6b4a2a, 0xb8925a, 0x8f8f8f, 0x0f0f10];
+const SHOES = [0x161412, 0x3a2b20, 0xd9d6cf, 0x232a38];
+const shoulder = new V(), hipJoint = new V(), joint = new V(), side = new V(), front = new V(), top = new V(), low = new V();
+
+// Where the elbow or knee sits for two bones of length `l` reaching from a to b
+function bend(a, b, l, toward, out) {
+  out.addVectors(a, b).multiplyScalar(0.5);
+  const half = a.distanceTo(b) / 2;
+  return out.addScaledVector(toward, Math.sqrt(Math.max(0, l * l - half * half)));
+}
+// A tapered segment from a to b, `w` across and `d` deep
+function segment(mesh, i, a, b, w, d, right) {
+  ay.subVectors(b, a); const len = ay.length() || 1e-3; ay.divideScalar(len);
+  ax.copy(right).addScaledVector(ay, -right.dot(ay)).normalize();
+  az.crossVectors(ax, ay);
+  mid.addVectors(a, b).multiplyScalar(0.5);
+  mesh.setMatrixAt(i, m4.makeBasis(ax.multiplyScalar(w), ay.multiplyScalar(len), az.multiplyScalar(d)).setPosition(mid));
+}
 const STICKS = [[HEAD, CHEST], [CHEST, HIP], [CHEST, LH], [CHEST, RH], [HIP, LF], [HIP, RF]];
 const SKIN = [0xe0ac84, 0xc68863, 0x8d5a3b, 0xf1c7a5, 0x6e442c];
 const SHIRT = [0x2f4b73, 0x8c2f2a, 0xe2e2dc, 0x222326, 0x3f6b4a, 0xc9912f, 0x6a5a8c, 0x5c7c99, 0x123a8f];
@@ -22,8 +41,10 @@ function instanced(scene, geo, n, mat = new THREE.MeshLambertMaterial()) {
 export class Pedestrians {
   constructor(scene, world, roads, fx, count = 320) {
     this.world = world; this.roads = roads; this.fx = fx; this.hit = 0;
-    this.mesh = instanced(scene, new THREE.CylinderGeometry(0.5, 0.4, 1, 8), count * 6);
-    this.heads = instanced(scene, new THREE.SphereGeometry(0.5, 10, 8), count);
+    const cloth = () => new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0 });
+    this.mesh = instanced(scene, new THREE.CylinderGeometry(0.5, 0.4, 1, 10), count * SEGMENTS, cloth());
+    this.heads = instanced(scene, new THREE.SphereGeometry(0.5, 12, 10), count * ROUNDS, cloth());
+    this.shoes = instanced(scene, new THREE.BoxGeometry(1, 1, 1), count * 2, cloth());
     this.list = Array.from({ length: count }, (_, i) => ({ i, pts: Array.from({ length: 7 }, () => new V()), prev: Array.from({ length: 7 }, () => new V()), pos: new V() }));
   }
   start(x, z) { for (const p of this.list) this.spawn(p, x, z, 5); }
@@ -38,10 +59,15 @@ export class Pedestrians {
       else if (active > target && p.state === 'walk' && Math.hypot(p.pos.x - focus.x, p.pos.z - focus.z) > 130) { p.state = 'off'; p.pos.set(1e5, 0, 1e5); this.hide(p); active--; }
     }
   }
+  // colors: [skin, shirt, shirt, shirt, trousers, trousers]
   paint(p, colors) {
-    colors.forEach((c, k) => this.mesh.setColorAt(p.i * 6 + k, color.set(c)));
-    this.heads.setColorAt(p.i, color.set(colors[0])); this.heads.instanceColor.needsUpdate = true;
-    this.mesh.instanceColor.needsUpdate = true;
+    const [skin, shirt, , , trousers] = colors, sleeves = Math.random() < 0.35 ? skin : shirt;
+    p.build = rand(0.9, 1.08);
+    [shirt, trousers, skin, shirt, sleeves, shirt, sleeves, trousers, trousers, trousers, trousers].forEach((c, k) => this.mesh.setColorAt(p.i * SEGMENTS + k, color.set(c)));
+    [skin, pick(HAIR), skin, skin].forEach((c, k) => this.heads.setColorAt(p.i * ROUNDS + k, color.set(c)));
+    const shoe = pick(SHOES);
+    for (const k of [0, 1]) this.shoes.setColorAt(p.i * 2 + k, color.set(shoe));
+    for (const m of [this.mesh, this.heads, this.shoes]) m.instanceColor.needsUpdate = true;
   }
   spawn(p, x, z, min = 120) {
     const e = this.roads.near(this.roads.walk, x, z, min, 260, 'people') || pick(this.roads.walk);
@@ -205,29 +231,41 @@ export class Pedestrians {
       }
       this.render(p);
     }
-    this.mesh.instanceMatrix.needsUpdate = this.heads.instanceMatrix.needsUpdate = true;
+    for (const m of [this.mesh, this.heads, this.shoes]) m.instanceMatrix.needsUpdate = true;
   }
   render(p) {
-      const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
-      LIMBS.forEach(([a, b, w, d], k) => {
-        const A = p.pts[a], B = p.pts[b];
-        ay.subVectors(B, A); const len = ay.length(); ay.normalize();
-        ax.set(fz, 0, -fx).addScaledVector(ay, -(fz * ay.x - fx * ay.z)).normalize();
-        az.crossVectors(ax, ay);
-        mid.addVectors(A, B).multiplyScalar(0.5);
-        if (k === 0) mid.copy(B);
-        m4.makeBasis(ax.multiplyScalar(w), ay.multiplyScalar(k === 0 ? 0.3 : len), az.multiplyScalar(d)).setPosition(mid);
-        if (k === 0) { // the first slot is the neck; the head is its own mesh
-          this.heads.setMatrixAt(p.i, m4.makeScale(0.25, 0.28, 0.25).setPosition(B));
-          m4.makeBasis(ax.set(0.11, 0, 0), ay.subVectors(B, A), az.set(0, 0, 0.11)).setPosition(mid.addVectors(A, B).multiplyScalar(0.5));
-        }
-        this.mesh.setMatrixAt(p.i * 6 + k, m4);
-      });
+    const P = p.pts, w = p.build || 1, i = p.i * SEGMENTS, j = p.i * ROUNDS;
+    // which way the body faces, from the pose itself when it has been thrown
+    front.set(Math.sin(p.yaw), 0, Math.cos(p.yaw));
+    side.set(front.z, 0, -front.x);
+    top.subVectors(P[CHEST], P[HIP]).normalize();
+    segment(this.mesh, i, low.copy(P[HIP]).addScaledVector(top, 0.06), joint.copy(P[CHEST]).addScaledVector(top, 0.06), 0.42 * w, 0.24 * w, side);
+    segment(this.mesh, i + 1, low.copy(P[HIP]).addScaledVector(top, -0.09), joint.copy(P[HIP]).addScaledVector(top, 0.1), 0.31 * w, 0.22 * w, side);
+    segment(this.mesh, i + 2, low.copy(P[CHEST]).addScaledVector(top, 0.04), joint.copy(P[HEAD]).addScaledVector(top, -0.06), 0.11, 0.11, side);
+    let k = 0;
+    for (const [s, hand] of [[-1, LH], [1, RH]]) {
+      shoulder.copy(P[CHEST]).addScaledVector(side, s * 0.22 * w);
+      bend(shoulder, P[hand], 0.31, low.copy(front).negate(), joint);
+      segment(this.mesh, i + 3 + k * 2, shoulder, joint, 0.115 * w, 0.115 * w, side);
+      segment(this.mesh, i + 4 + k * 2, joint, P[hand], 0.085, 0.085, side);
+      this.heads.setMatrixAt(j + 2 + k, m4.makeScale(0.085, 0.11, 0.085).setPosition(P[hand]));
+      const foot = s < 0 ? LF : RF;
+      hipJoint.copy(P[HIP]).addScaledVector(side, s * 0.1);
+      bend(hipJoint, P[foot], 0.46, front, joint);
+      segment(this.mesh, i + 7 + k, hipJoint, joint, 0.18 * w, 0.18 * w, side);
+      segment(this.mesh, i + 9 + k, joint, P[foot], 0.12 * w, 0.12 * w, side);
+      m4.makeBasis(ax.copy(side).multiplyScalar(0.11), ay.set(0, 0.09, 0), az.copy(front).multiplyScalar(0.27));
+      this.shoes.setMatrixAt(p.i * 2 + k, m4.setPosition(mid.copy(P[foot]).addScaledVector(front, 0.06)));
+      k++;
+    }
+    this.heads.setMatrixAt(j, m4.makeScale(0.21, 0.26, 0.23).setPosition(P[HEAD]));
+    this.heads.setMatrixAt(j + 1, m4.makeScale(0.23, 0.2, 0.24).setPosition(mid.copy(P[HEAD]).addScaledVector(top, 0.055).addScaledVector(front, -0.025)));
   }
   hide(p) {
     m4.makeScale(0, 0, 0);
-    for (let k = 0; k < 6; k++) this.mesh.setMatrixAt(p.i * 6 + k, m4);
-    this.heads.setMatrixAt(p.i, m4);
+    for (let k = 0; k < SEGMENTS; k++) this.mesh.setMatrixAt(p.i * SEGMENTS + k, m4);
+    for (let k = 0; k < ROUNDS; k++) this.heads.setMatrixAt(p.i * ROUNDS + k, m4);
+    for (let k = 0; k < 2; k++) this.shoes.setMatrixAt(p.i * 2 + k, m4);
   }
   turn(p) {
     const e = p.edge, opts = e.b.walk.filter(o => o.b !== e.a);

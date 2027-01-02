@@ -2,8 +2,9 @@ import { rand, pick, clamp, inPoly, closest, Grid } from './util.js';
 
 const WIDTHS = { motorway: 12, trunk: 12, primary: 13, secondary: 11, tertiary: 9, unclassified: 8, residential: 8, living_street: 6, service: 4.5, pedestrian: 5, footway: 2.4 };
 export const roadWidth = r => r.k === 'footway' || r.k === 'pedestrian' ? WIDTHS[r.k] : clamp(r.w || WIDTHS[r.k] || 8, r.k === 'service' ? 3.5 : 6, 24);
-// Only expressways are raised; ordinary bridges are flat in this flat world.
-export const isElevated = r => r.br >= 1 && (r.k === 'motorway' || r.k === 'trunk');
+// Expressways, footbridges and skywalks are raised (see bridges.js); street bridges over
+// water are flat in this flat world.
+export const isElevated = r => r.br >= 1 && /^(motorway|trunk|footway|pedestrian)$/.test(r.k);
 
 // Road graph shared by traffic, emergency vehicles and pedestrians
 export class Roads {

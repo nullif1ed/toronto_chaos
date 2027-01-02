@@ -15,7 +15,7 @@ sky for lighting, photo textures, ambient occlusion, bloom and 4K shadows.
 
 ## Controls
 `WASD` move · mouse aim · left click, right click/`E` and `F` fire · `Shift` gun sight
-(scroll to change magnification) · `Z` zoom · `V` gunner view · `X` boost ·
+(scroll to change magnification) · `Z` zoom · `V` crew view or chase view · `X` boost ·
 `R` unstick · `Tab` vehicles · `H`/`Esc` controls. Helicopters: `Space` up, `C` down.
 
 ## Destruction
@@ -27,10 +27,17 @@ Walls, windows and street objects have materials (`src/materials.js`).
 | .50 cal, 40 mm | yes | yes | yes | no |
 | 25/30 mm and heavier | yes | yes | yes | yes |
 
-A floor fails when it has lost over 55% of its wall sections, or over 30% concentrated on one side.
+Steel and concrete buildings are held up by columns and a service core (`src/structure.js`);
+their walls are cladding. Brick and timber buildings are held up by their walls. When the
+surviving supports on a floor can no longer balance the weight above, the top rotates about
+the edge of what is left; when too little is left, it pancakes. Rooms, beams and furnishings
+appear in any building that has been opened up.
 
-Glass curtain walls burst, solid walls drop as slabs, and a collapsing building crushes
-down storey by storey.
+Expressways, their ramps, walkways and rail bridges (`src/bridges.js`) can be shot down by
+destroying their piers or decks. You cannot drive up onto them.
+
+## Controls from inside
+`V` switches between the crew view (turret, cab or cockpit, the default) and a chase camera.
 
 ## Vehicle damage
 Each vehicle has an armour class that a weapon must penetrate. Side and rear hits do
