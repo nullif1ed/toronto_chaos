@@ -152,7 +152,7 @@ export class Bridges {
 
   drop(piece, delay = 0) {
     if (piece.dead) return;
-    piece.dead = true;
+    piece.dead = true; this.broken = (this.broken || 0) + 1;
     this.falling.push({ piece, group: this.loosen(piece), delay, v: 0, tip: rand(-0.5, 0.5), roll: rand(-0.35, 0.35) });
   }
 

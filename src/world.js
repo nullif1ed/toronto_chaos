@@ -5,6 +5,8 @@ import { Props } from './props.js';
 import { roadWidth, isElevated } from './roads.js';
 import { landmark } from './landmarks.js';
 import { Bridges } from './bridges.js';
+import { facadeAtlas, tileUV, roofUV, SLAB_UV, BROKEN_SHIFT, STREET } from './facades.js';
+import { weather, sidewalk, roadDetails } from './streets.js';
 import { makeFrame, furnish, framed, standing, stability, buckle, lift, instances } from './structure.js';
 
 // Inside a footprint, not counting courtyards
@@ -12,122 +14,9 @@ const contains = (b, x, z) => inPoly(x, z, b.p) && !b.holes?.some(h => inPoly(x,
 
 const PANEL_W = 5, FLOOR_H = 4, CHUNK = 220;
 // Each wall bay is a structural support whose strength depends on its material.
-const SECTORS = 12, SECTOR_HP = 60, STYLES = 7;
+const SECTORS = 12, SECTOR_HP = 60;
 const WOOD_SIDING = 4, CLASSICAL = 6;
 
-// Facade atlas: seven styles across (glass, brick, stone, plain, wood siding, ribbon windows, classical),
-// intact on the top row and shot-out on the bottom row.
-function facadeAtlas(assets) {
-  const T = assets ? 512 : 256; // pixels per tile; everything below draws in 256 units
-  const c = document.createElement('canvas'); c.width = T * STYLES; c.height = T * 2;
-  const g = c.getContext('2d');
-  // photo mode also gets a normal map: wall texture plus recessed windows
-  const nm = document.createElement('canvas'); nm.width = assets ? c.width : 2; nm.height = assets ? c.height : 2;
-  const n = nm.getContext('2d'); n.fillStyle = 'rgb(128,128,255)'; n.fillRect(0, 0, nm.width, nm.height);
-  // second map: green = roughness, blue = metalness, so only glass reflects sharply
-  const rm = document.createElement('canvas'); rm.width = c.width; rm.height = c.height;
-  const s = rm.getContext('2d'); s.fillStyle = 'rgb(0,235,0)'; s.fillRect(0, 0, rm.width, rm.height);
-  g.scale(T / 256, T / 256);
-  // sides of the window opening, as surface directions
-  const reveal = (x, y, w, h) => {
-    if (!assets) return;
-    n.setTransform(g.getTransform());
-    n.fillStyle = 'rgb(128,128,255)'; n.fillRect(x, y, w, h);
-    n.fillStyle = 'rgb(218,128,200)'; n.fillRect(x - 5, y, 5, h);
-    n.fillStyle = 'rgb(38,128,200)'; n.fillRect(x + w, y, 5, h);
-    n.fillStyle = 'rgb(128,38,200)'; n.fillRect(x, y - 5, w, 5);
-    n.fillStyle = 'rgb(128,218,200)'; n.fillRect(x, y + h, w, 6);
-  };
-  // wall finish: a photograph in photo mode, flat colour otherwise
-  const wall = (x, name, flat) => {
-    const a = assets?.[name];
-    if (!a) { g.fillStyle = flat; g.fillRect(x, 0, 256, 256); return; }
-    g.drawImage(a.color.image, x, 0, 256, 256);
-    n.setTransform(g.getTransform()); n.drawImage(a.normal.image, x, 0, 256, 256);
-  };
-  const noise = (x0, y0, n, a) => { for (let i = 0; i < n; i++) { const v = Math.random() < 0.5 ? 0 : 255; g.fillStyle = `rgba(${v},${v},${v},${a})`; g.fillRect(x0 + rand(0, 254), y0 + rand(0, 254), 2, 2); } };
-  const pane = (x, y, w, h, broken) => {
-    reveal(x, y, w, h);
-    if (!broken) {
-      const gr = g.createLinearGradient(x, y, x + w, y + h);
-      gr.addColorStop(0, '#8fb0c4'); gr.addColorStop(0.45, '#3d5568'); gr.addColorStop(1, '#22313e');
-      g.fillStyle = gr; g.fillRect(x, y, w, h);
-      // blinds and lit rooms break up the repetition
-      g.fillStyle = 'rgba(220,214,196,.35)'; if (Math.random() < 0.5) g.fillRect(x, y, w, h * rand(0.15, 0.55));
-      s.setTransform(g.getTransform()); s.fillStyle = 'rgb(0,18,215)'; s.fillRect(x, y, w, h);
-      return;
-    }
-    g.clearRect(x, y, w, h);
-    g.fillStyle = '#9ec4d6'; // shards left in the frame
-    for (let i = 0; i < 12; i++) {
-      const side = i % 4, t = rand(0, 1);
-      const px = side < 2 ? x + t * w : side === 2 ? x : x + w, py = side >= 2 ? y + t * h : side ? y + h : y;
-      g.beginPath(); g.moveTo(px - (side < 2 ? 9 : 0), py - (side >= 2 ? 9 : 0)); g.lineTo(px + (side < 2 ? 9 : 0), py + (side >= 2 ? 9 : 0));
-      g.lineTo(px + (side === 2 ? rand(6, 22) : side === 3 ? -rand(6, 22) : 0), py + (side === 0 ? rand(8, 30) : side === 1 ? -rand(8, 30) : 0)); g.fill();
-    }
-  };
-  for (const broken of [false, true]) {
-    const y0 = broken ? 256 : 0;
-    g.save(); g.translate(0, y0);
-    g.fillStyle = '#c9d2d8'; g.fillRect(0, 0, 256, 256);
-    for (let i = 0; i < 3; i++) pane(i * 85 + 4, 6, 80, 196, broken);
-    g.fillStyle = '#5b6a74'; g.fillRect(0, 206, 256, 50);
-    wall(256, 'brick', '#b4684b');
-    if (!assets) {
-      g.fillStyle = 'rgba(60,30,20,.35)';
-      for (let y = 0; y < 256; y += 16) { g.fillRect(256, y, 256, 2); for (let x = (y / 16) % 2 * 16; x < 256; x += 32) g.fillRect(256 + x, y, 2, 16); }
-    }
-    wall(512, 'concrete', '#d8cfbd');
-    wall(768, 'concrete', '#b9b9b6');
-    wall(1024, 'wood', '#b58a5c');
-    if (!assets) { g.fillStyle = 'rgba(70,40,15,.45)'; for (let y = 0; y < 256; y += 22) g.fillRect(1024, y, 256, 3); }
-    for (const x0 of [256, 512, 1024]) for (const dx of [24, 150]) {
-      g.fillStyle = '#eee9df'; g.fillRect(x0 + dx - 6, 44, 94, 156);
-      pane(x0 + dx, 50, 82, 144, broken);
-      g.fillStyle = '#eee9df'; g.fillRect(x0 + dx + 39, 50, 4, 144); g.fillRect(x0 + dx, 108, 82, 4);
-    }
-    // continuous bands of glass between concrete spandrels
-    wall(1280, 'concrete', '#cfc9bd');
-    for (let i = 0; i < 4; i++) pane(1280 + i * 64 + 2, 62, 60, 132, broken);
-    g.fillStyle = 'rgba(0,0,0,.22)'; g.fillRect(1280, 196, 256, 7);
-    noise(1280, 0, 1500, 0.07);
-    // cut limestone with pilasters, tall arched windows and a cornice
-    const X = 1536;
-    g.fillStyle = '#e6ded0'; g.fillRect(X, 0, 256, 256);
-    g.fillStyle = 'rgba(90,78,60,.22)';
-    for (let y = 0; y < 256; y += 32) { g.fillRect(X, y, 256, 2); for (let x = (y / 32) % 2 * 32; x < 256; x += 64) g.fillRect(X + x, y, 2, 32); }
-    for (const x of [0, 118, 236]) { // pilasters
-      g.fillStyle = '#f1ebdf'; g.fillRect(X + x, 24, 20, 232); g.fillRect(X + x - (x ? 4 : 0), 24, x && x < 236 ? 28 : 24, 12);
-      g.fillStyle = 'rgba(70,60,45,.3)'; g.fillRect(X + x + 6, 40, 3, 212); g.fillRect(X + x + 13, 40, 3, 212);
-    }
-    for (const dx of [40, 156]) {
-      g.fillStyle = '#cfc4ae'; g.beginPath(); g.arc(X + dx + 30, 92, 40, Math.PI, 0); g.fill(); g.fillRect(X + dx - 10, 90, 80, 132);
-      pane(X + dx, 92, 60, 124, broken);
-      g.save(); g.beginPath(); g.arc(X + dx + 30, 92, 30, Math.PI, 0); g.clip(); pane(X + dx, 62, 60, 30, broken); g.restore();
-      g.fillStyle = '#d9d0bd'; g.fillRect(X + dx + 28, 66, 4, 150); g.fillRect(X + dx, 92, 60, 4); g.fillRect(X + dx, 154, 60, 4);
-      g.fillStyle = '#f1ebdf'; g.fillRect(X + dx - 12, 216, 84, 10); g.fillRect(X + dx + 22, 44, 16, 20); // sill and keystone
-    }
-    g.fillStyle = '#f4efe4'; g.fillRect(X, 0, 256, 18); g.fillStyle = 'rgba(50,42,30,.45)'; g.fillRect(X, 18, 256, 8);
-    for (let x = 4; x < 256; x += 22) g.fillRect(X + x, 14, 10, 8);
-    noise(X, 0, 2600, 0.07);
-    if (broken) for (const x0 of [256, 512, 1024]) for (let i = 0; i < 40; i++) {
-      g.fillStyle = 'rgba(25,18,14,.75)'; g.beginPath(); g.arc(x0 + rand(8, 248), rand(8, 248), rand(2, 7), 0, 7); g.fill();
-    }
-    noise(256, 0, 1500, 0.08); noise(512, 0, 1500, 0.07); noise(768, 0, 3000, 0.1); noise(1024, 0, 1200, 0.07);
-    g.restore();
-  }
-  // grime toward the base of every storey and soft shadow under sills
-  for (const y0 of [0, 256]) {
-    const gr = g.createLinearGradient(0, y0, 0, y0 + 256);
-    gr.addColorStop(0, 'rgba(0,0,0,.18)'); gr.addColorStop(0.15, 'rgba(0,0,0,0)'); gr.addColorStop(0.75, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(30,24,18,.28)');
-    g.fillStyle = gr; g.fillRect(256, y0, 256 * 6, 256);
-  }
-  const map = new THREE.CanvasTexture(c), orm = new THREE.CanvasTexture(rm);
-  map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = orm.anisotropy = assets ? 16 : 8;
-  const normal = assets ? new THREE.CanvasTexture(nm) : null;
-  if (normal) normal.anisotropy = 16;
-  return { map, orm, normal };
-}
 // Tiling surface detail for streets and ground, drawn once
 function surface(base, grain, draw, metres) {
   const c = document.createElement('canvas'); c.width = c.height = 512;
@@ -139,7 +28,6 @@ function surface(base, grain, draw, metres) {
   t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; t.repeat.setScalar(1 / metres);
   return t;
 }
-const uvRange = style => [(style + 0.012) / STYLES, (style + 0.988) / STYLES];
 
 // Repeatable choices, so the tiers of one building match
 const seeded = n => () => (n = (n * 16807 + 11) % 2147483647) / 2147483647;
@@ -182,7 +70,7 @@ export class World {
   constructor(scene, data, fx, assets, roads) {
     this.scene = scene; this.fx = fx; this.data = data; this.assets = assets; this.roads = roads;
     this.grid = new Grid(25);
-    this.buildings = []; this.collapsing = []; this.slabsFalling = []; this.levelled = 0; this.panelsBroken = 0;
+    this.buildings = []; this.collapsing = []; this.slabsFalling = []; this.levelled = 0; this.panelsBroken = 0; this.windows = 0; this.rubble = 0; // wall bays in levelled buildings
     const atlas = facadeAtlas(this.assets);
     this.mat = new THREE.MeshStandardMaterial({ map: atlas.map, roughnessMap: atlas.orm, metalnessMap: atlas.orm, roughness: 1, metalness: 1, vertexColors: true, side: THREE.DoubleSide, alphaTest: 0.5 });
     if (atlas.normal) this.mat.normalMap = atlas.normal;
@@ -213,12 +101,13 @@ export class World {
     }
     this.layer(pos, idx, color, order);
   }
-  ribbons(lines, widthOf, color, y, order) {
-    const pos = [], idx = [];
+  // along: texture follows the line (u across, v along) instead of world coordinates
+  ribbons(lines, widthOf, color, y, order, along = false) {
+    const pos = [], idx = [], uvs = along ? [] : null;
     for (const l of lines) {
       const w = widthOf(l) / 2;
       const pts = l.p || l;
-      for (let i = 1; i < pts.length; i++) {
+      for (let i = 1, run = 0; i < pts.length; i++) {
         const [ax, az] = pts[i - 1], [bx, bz] = pts[i];
         const len = Math.hypot(bx - ax, bz - az) || 1, ux = (bx - ax) / len, uz = (bz - az) / len;
         const e = w * 0.6; // overlap segments to hide joint gaps
@@ -226,11 +115,13 @@ export class World {
         pos.push(ax - ux * e - uz * w, y, az - uz * e + ux * w, ax - ux * e + uz * w, y, az - uz * e - ux * w,
           bx + ux * e + uz * w, y, bz + uz * e - ux * w, bx + ux * e - uz * w, y, bz + uz * e + ux * w);
         idx.push(n, n + 2, n + 1, n, n + 3, n + 2);
+        uvs?.push(-w, run - e, w, run - e, w, run + len + e, -w, run + len + e);
+        run += len;
       }
     }
-    this.layer(pos, idx, color, order);
+    this.layer(pos, idx, color, order, uvs);
   }
-  layer(pos, idx, style, order) {
+  layer(pos, idx, style, order, uvs) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     const nrm = new Float32Array(pos.length); for (let i = 1; i < nrm.length; i += 3) nrm[i] = 1;
@@ -238,9 +129,11 @@ export class World {
     // world-space texture coordinates (metres)
     const uv = new Float32Array(pos.length / 3 * 2);
     for (let i = 0; i < uv.length / 2; i++) { uv[i * 2] = pos[i * 3]; uv[i * 2 + 1] = pos[i * 3 + 2]; }
+    if (uvs) uv.set(uvs);
     g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     g.setIndex(idx);
-    const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, ...style, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -order, polygonOffsetUnits: -order * 4 }));
+    const { grain = 0.3, wear = 0, ...look } = style;
+    const m = new THREE.Mesh(g, weather(new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, ...look, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -order, polygonOffsetUnits: -order * 4 }), grain, wear));
     m.receiveShadow = true;
     this.scene.add(m);
   }
@@ -266,7 +159,7 @@ export class World {
         }
       }
     }
-    this.ribbons(stripes, () => 0.55, { color: 0xc9c9c4 }, 0.13, 8);
+    this.ribbons(stripes, () => 0.55, { color: 0xc9c9c4, wear: 0.7 }, 0.13, 8);
   }
   dashes(lines, offset) {
     const out = [];
@@ -287,31 +180,34 @@ export class World {
       for (const t of [map, normalMap]) { t.repeat.setScalar(1 / metres); t.needsUpdate = true; }
       return { map, normalMap, ...extra };
     };
-    const asphalt = A ? photo('asphalt', 7, { roughness: 0.82, color: 0xffffff }) : { map: surface('#46484a', 0.22, null, 14), roughness: 0.88 };
-    const walk = A ? photo('pavement', 4, { roughness: 0.9 }) : { map: surface('#a5a29b', 0.14, slabs, 6) };
-    const grass = A ? photo('grass', 5, { roughness: 1 }) : { map: surface('#56682f', 0.3, null, 9), roughness: 1 };
-    const pavement = A ? photo('pavement', 7, { roughness: 0.95, color: 0xe0dcd4 }) : { map: surface('#827f79', 0.18, slabs, 12), roughness: 0.96 };
+    const asphalt = A ? photo('asphalt', 4, { roughness: 0.84, color: 0xd0d0d2, grain: 0.55 }) : { map: surface('#47494c', 0.09, null, 14), roughness: 0.88, grain: 0.45 };
+    const walk = sidewalk(A);
+    const plazas = A ? photo('plaza', 3.6, { roughness: 0.9 }) : { map: surface('#9b968c', 0.14, slabs, 6) };
+    const grass = A ? photo('grass', 5, { roughness: 1, grain: 0.5 }) : { map: surface('#56682f', 0.3, null, 9), roughness: 1, grain: 0.5 };
+    const pavement = A ? photo('pavement', 7, { roughness: 0.95, color: 0xcfcbc3 }) : { map: surface('#827f79', 0.18, slabs, 12), roughness: 0.96 };
     const water = { color: 0x1d3c4e, roughness: 0.08, metalness: 0.75 };
     if (A) this.ripples = water.normalMap = rippleTexture();
     const plane = new THREE.PlaneGeometry(5000, 5000);
     // the plane's own coordinates run 0..1, so convert the per-metre repeat
     for (const t of [pavement.map, pavement.normalMap]) t?.repeat.multiplyScalar(5000);
-    const ground = new THREE.Mesh(plane, new THREE.MeshStandardMaterial(pavement));
+    const ground = new THREE.Mesh(plane, weather(new THREE.MeshStandardMaterial(pavement), 0.35));
     ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; this.scene.add(ground);
     this.water = d.water;
     this.flat(d.parks, grass, 0.02, 1);
     this.flat(this.water, water, 0.04, 2);
     const foot = r => r.k === 'footway' || r.k === 'pedestrian';
     const ground2 = d.roads.filter(r => !isElevated(r)), streets = ground2.filter(r => !foot(r)), through = streets.filter(r => r.k !== 'service');
-    this.ribbons(ground2.filter(foot), roadWidth, walk, 0.05, 3);
-    this.ribbons(through, r => roadWidth(r) + 5.4, { color: 0xc6c2ba }, 0.055, 4); // curb stone
-    this.ribbons(through, r => roadWidth(r) + 5, walk, 0.06, 5);
+    this.ribbons(ground2.filter(r => r.k === 'footway'), roadWidth, walk, 0.05, 3, true);
+    this.ribbons(ground2.filter(r => r.k === 'pedestrian'), roadWidth, plazas, 0.052, 3);
+    this.ribbons(through, r => roadWidth(r) + 5, walk, 0.06, 5, true);
+    this.ribbons(through, r => roadWidth(r) + 0.9, { color: 0x8e8b85, grain: 0.4 }, 0.065, 5); // curb stone
     this.ribbons(through, r => roadWidth(r) + 0.5, { color: 0x77756f }, 0.07, 6); // gutter
     this.ribbons(streets, roadWidth, asphalt, 0.08, 7);
     const major = streets.filter(r => /primary|secondary|tertiary|trunk|motorway/.test(r.k));
-    this.ribbons(major.filter(r => !r.o), () => 0.35, { color: 0xb08d2e, roughness: 0.8 }, 0.1, 8);
-    this.ribbons(this.dashes(major.filter(r => !r.o && roadWidth(r) >= 11), 3.4), () => 0.14, { color: 0xb9b9b4 }, 0.11, 8);
-    this.ribbons(this.dashes(major.filter(r => r.o && roadWidth(r) >= 8), 1.7), () => 0.14, { color: 0xb9b9b4 }, 0.11, 8);
+    this.ribbons(major.filter(r => !r.o), () => 0.35, { color: 0xb08d2e, roughness: 0.8, wear: 0.55 }, 0.1, 8);
+    this.ribbons(this.dashes(major.filter(r => !r.o && roadWidth(r) >= 11), 3.4), () => 0.14, { color: 0xb9b9b4, wear: 0.7 }, 0.11, 8);
+    this.ribbons(this.dashes(major.filter(r => r.o && roadWidth(r) >= 8), 1.7), () => 0.14, { color: 0xb9b9b4, wear: 0.7 }, 0.11, 8);
+    roadDetails(this.scene, through, roadWidth);
     this.crosswalks(through, roadWidth);
     this.stopLines();
     this.ribbons(d.rails, () => 1.5, { color: 0x5c5a57, roughness: 0.6, metalness: 0.4 }, 0.12, 9);
@@ -326,7 +222,7 @@ export class World {
       const x = s.node.x + out.dx * d, z = s.node.z + out.dz * d;
       lines.push([[x + out.dz * 0.3, z - out.dx * 0.3], [x + out.dz * w, z - out.dx * w]]);
     }
-    this.ribbons(lines, () => 0.4, { color: 0xc9c9c4 }, 0.13, 8);
+    this.ribbons(lines, () => 0.4, { color: 0xc9c9c4, wear: 0.7 }, 0.13, 8);
   }
 
   buildBuildings() {
@@ -383,17 +279,20 @@ export class World {
     const vert = (x, y, z, nx, ny, nz, u, v, c, s = 1) => { pos.push(x, y, z); nrm.push(nx, ny, nz); uv.push(u, v); colr.push(c.r * s, c.g * s, c.b * s); };
     for (const b of list) {
       b.wallStart = pos.length / 3;
-      const [u0, u1] = uvRange(b.style);
+      // houses get a front door here and there; everything else gets shopfronts or a lobby
+      const street = STREET[b.style], house = b.style === WOOD_SIDING;
       for (let f = 0; f < b.floors; f++) {
         const y0 = b.base + f * b.fh, y1 = y0 + b.fh;
         for (const e of b.edges) for (let s = 0; s < e.n; s++) {
           const t0 = s / e.n, t1 = (s + 1) / e.n, n = pos.length / 3;
           const ax = e.a[0] + (e.b[0] - e.a[0]) * t0, az = e.a[1] + (e.b[1] - e.a[1]) * t0;
           const bx = e.a[0] + (e.b[0] - e.a[0]) * t1, bz = e.a[1] + (e.b[1] - e.a[1]) * t1;
-          const shade = f === 0 ? 0.7 : 1;
-          // v 0.5..1 is the intact row of the atlas
-          vert(ax, y0, az, e.nx, 0, e.nz, u0, 0.5, b.tint, shade); vert(bx, y0, bz, e.nx, 0, e.nz, u1, 0.5, b.tint, shade);
-          vert(bx, y1, bz, e.nx, 0, e.nz, u1, 1, b.tint, shade); vert(ax, y1, az, e.nx, 0, e.nz, u0, 1, b.tint, shade);
+          const front = f === 0 && b.base === 0 && (!house || Math.random() < 0.3);
+          const [u0, u1, v0, v1] = front ? tileUV(pick(street), 2) : tileUV(b.style, 0);
+          const shade = f === 0 ? (front ? 0.92 : 0.75) : 1;
+          // seen from outside, a is on the right: u runs from b to a so signs read correctly
+          vert(ax, y0, az, e.nx, 0, e.nz, u1, v0, b.tint, shade); vert(bx, y0, bz, e.nx, 0, e.nz, u0, v0, b.tint, shade);
+          vert(bx, y1, bz, e.nx, 0, e.nz, u0, v1, b.tint, shade); vert(ax, y1, az, e.nx, 0, e.nz, u1, v1, b.tint, shade);
           idx.push(n, n + 2, n + 1, n, n + 3, n + 2);
         }
       }
@@ -406,7 +305,10 @@ export class World {
       b.slabs = [];
       for (let f = 0; f < b.floors; f++) {
         const y = b.base + (f + 1) * b.fh - (f === b.floors - 1 ? 0 : 0.15), n = pos.length / 3;
-        for (const [x, z] of ring) vert(x, y, z, 0, 1, 0, 3.5 / STYLES, 0.75, f === b.floors - 1 ? roofCol : slabCol);
+        const flatRoof = f === b.floors - 1 && !b.rise;
+        // the roof photograph carries its own grey, so a plain roof colour is lightened over it
+        const shade = flatRoof && !b.roofTint ? roofCol.clone().lerp(new THREE.Color(0xffffff), 0.6) : f === b.floors - 1 ? roofCol : slabCol;
+        for (const [x, z] of ring) vert(x, y, z, 0, 1, 0, ...(flatRoof ? roofUV((x - b.x0) / (b.x1 - b.x0 || 1), (z - b.z0) / (b.z1 - b.z0 || 1)) : SLAB_UV), shade);
         for (const [i, j, k] of tris) {
           const cr = (ring[j][0] - ring[i][0]) * (ring[k][1] - ring[i][1]) - (ring[j][1] - ring[i][1]) * (ring[k][0] - ring[i][0]);
           idx.push(n + i, n + (cr < 0 ? j : k), n + (cr < 0 ? k : j));
@@ -455,7 +357,7 @@ export class World {
       const m = u.cross(v).normalize();
       if (m.y < 0) { m.negate(); f.reverse(); } // faces must wind upward
       const first = count();
-      for (const [x, h, z] of f) vert(x, h, z, m.x, m.y, m.z, 3.5 / STYLES, 0.75, color);
+      for (const [x, h, z] of f) vert(x, h, z, m.x, m.y, m.z, ...SLAB_UV, color);
       const rel = first - slab.start;
       for (let k = 1; k < f.length - 1; k++) { idx.push(first, first + k, first + k + 1); slab.tris.push([rel, rel + k, rel + k + 1]); }
       slab.count += f.length;
@@ -744,10 +646,10 @@ export class World {
     const i = f * b.segs + e.first + s;
     if (!b.glazed[i]) return;
     this.open(b);
-    b.glazed[i] = 0;
+    b.glazed[i] = 0; this.windows++;
     this.onGlass?.(e.a[0], e.a[1]);
     const uv = b.geo.attributes.uv, start = b.wallStart + i * 4;
-    for (let k = 0; k < 4; k++) uv.setY(start + k, uv.getY(start + k) - 0.5);
+    for (let k = 0; k < 4; k++) uv.setY(start + k, uv.getY(start + k) - BROKEN_SHIFT);
     uv.addUpdateRange(start * 2, 8); uv.needsUpdate = true;
     if (Math.random() < 0.5) {
       const t = (s + 0.5) / e.n, x = e.a[0] + (e.b[0] - e.a[0]) * t, z = e.a[1] + (e.b[1] - e.a[1]) * t, y = b.base + (f + 0.5) * b.fh;
@@ -863,7 +765,7 @@ export class World {
     // crushes everything underneath and the whole building comes down. A toppling top
     // leaves the floors under the break standing.
     const partial = f > 0 && (!!tip || b.floors - f < Math.max(3, b.floors * 0.25));
-    if (!partial) { f = 0; b.dead = true; this.levelled++; }
+    if (!partial) { f = 0; b.dead = true; this.levelled++; this.rubble += b.segs * b.floors; }
     const cut = b.base + f * b.fh;
     // the falling mass is cut into blocks of storeys, which are crushed in turn
     const per = Math.max(1, Math.ceil((b.floors - f) / 7)), blocks = [];
