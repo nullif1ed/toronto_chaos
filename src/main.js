@@ -5,13 +5,14 @@ import { Roads } from './roads.js';
 import { Pedestrians } from './actors.js';
 import { Traffic } from './traffic.js';
 import { VEHICLES, WEAPONS } from './vehicles.js';
+import { Cockpit } from './cockpit.js';
 import { buildModel } from './models.js';
 import { loadModels } from './assets3d.js';
 import { crumple } from './damage.js';
 import { Wreckage } from './wreckage.js';
 import { overlap } from './collide.js';
 import { Response } from './response.js';
-import { initAudio, sound, setEngine, ambience } from './audio.js';
+import { initAudio, sound, setEngine, ambience, setCabin } from './audio.js';
 import { rand, clamp, angleDiff } from './util.js';
 import { GFX, PHOTO, loadAssets, createPipeline, rememberGraphics } from './graphics.js';
 
@@ -95,7 +96,8 @@ function usePhotoSky(assets) {
 
 let wreckage, roads, mapData, world, fx, peds, traffic, response, player, started = false, paused = true, shake = 0;
 const keys = {}, mouse = [false, false, false];
-const look = { yaw: 0, pitch: 0.18, first: false, dist: 1, scope: false, zoom: 1 };
+const look = { yaw: 0, pitch: 0.18, first: true, dist: 1, scope: false, zoom: 1 }; // first: from the crew's seat
+let cockpit;
 const ZOOM = [3, 6, 12]; // gun sight magnifications
 const shells = [];
 
@@ -284,6 +286,7 @@ class Player {
     w.cool = w.reload;
     if (w.ammo && --w.left <= 0) w.cool = w.refill;
     sound(w.sound);
+    cockpit.fire(w.recoil || Math.min(0.12, w.flash * 0.06));
     fx.muzzle(from, dir, w.flash);
     if (w.recoil) { shake = Math.max(shake, w.recoil * 0.5); if (!this.flying) this.speed -= w.recoil * 1.2 * Math.cos(m.turret.rotation.y); }
     scare(this.pos.x, this.pos.z, w.radius > 2 ? 110 : 65);
@@ -454,8 +457,7 @@ function updateCamera(dt) {
     camera.position.y += heli ? 0 : 0.15;
     camera.position.y += heli ? -0.5 : 0.7;
   } else if (look.first) {
-    camera.position.copy(focus).addScaledVector(new V(dir.x, 0, dir.z).normalize(), heli ? 4 : 1.5);
-    camera.position.y += heli ? -1.4 : 0.6;
+    cockpit.place(player, camera);
   } else {
     let dist = (heli ? 24 : 15) * look.dist;
     const back = dir.clone().negate();
@@ -471,7 +473,12 @@ function updateCamera(dt) {
   camera.lookAt(camera.position.clone().add(dir));
   const scoped = Math.atan(Math.tan(Math.PI / 6) / ZOOM[look.zoom]) * 360 / Math.PI;
   if (look.scope) camera.fov = scoped;
-  else camera.fov += ((keys.KeyZ ? 28 : 60) - Math.max(camera.fov, 28)) * Math.min(1, dt * 10) + Math.max(0, 28 - camera.fov); camera.updateProjectionMatrix();
+  else {
+    // wider from the seat, opening up a little with speed
+    const base = look.first ? 72 + 6 * Math.min(1, player.speedNow() / player.spec.speed) : 60;
+    camera.fov += ((keys.KeyZ ? 28 : base) - Math.max(camera.fov, 28)) * Math.min(1, dt * 10) + Math.max(0, 28 - camera.fov);
+  }
+  camera.updateProjectionMatrix();
   camera.updateMatrixWorld();
   // aim at whatever is under the crosshair, ignoring things behind the vehicle
   const skip = look.first || look.scope ? 0 : camera.position.distanceTo(focus);
@@ -483,7 +490,8 @@ function updateCamera(dt) {
   sun.position.copy(sun.target.position).addScaledVector(SUN, 400);
 }
 function model_visibility() {
-  player.model.group.visible = !(look.scope || (look.first && player.flying));
+  player.model.group.visible = !(look.scope || look.first); // the interior stands in for it
+  $('map').style.display = look.first && !look.scope ? 'none' : ''; // the crew screens carry the map
   $('scope').hidden = !look.scope; $('crosshair').style.display = look.scope ? 'none' : '';
 }
 
@@ -491,9 +499,9 @@ function model_visibility() {
 const map = $('map').getContext('2d');
 let mapImage;
 function drawMapImage() {
-  const c = document.createElement('canvas'); c.width = 1900; c.height = 2000;
-  const g = c.getContext('2d'); g.translate(950, 1000);
-  g.fillStyle = '#6d6a64'; g.fillRect(-950, -1000, 1900, 2000);
+  const c = document.createElement('canvas'); c.width = 2 * BOUNDS.x + 200; c.height = 2 * BOUNDS.z + 200;
+  const g = c.getContext('2d'); g.translate(c.width / 2, c.height / 2);
+  g.fillStyle = '#6d6a64'; g.fillRect(-c.width / 2, -c.height / 2, c.width, c.height);
   const path = p => { g.beginPath(); p.forEach(([x, z], i) => i ? g.lineTo(x, z) : g.moveTo(x, z)); };
   const fill = (list, col) => { g.fillStyle = col; for (const p of list) { path(p); g.fill(); } };
   fill(world.data.parks, '#4f6b38'); fill(world.water, '#2c5570');
@@ -507,7 +515,7 @@ function drawHud() {
   map.clearRect(0, 0, W, W);
   map.beginPath(); map.arc(W / 2, W / 2, W / 2, 0, Math.PI * 2); map.clip();
   map.translate(W / 2, W / 2); map.rotate(look.yaw + Math.PI); map.scale(scale, scale); map.translate(-player.pos.x, -player.pos.z);
-  map.drawImage(mapImage, -950, -1000);
+  map.drawImage(mapImage, -mapImage.width / 2, -mapImage.height / 2);
   map.fillStyle = '#c9c2b4';
   for (const b of world.grid.query(player.pos.x - 260, player.pos.z - 260, player.pos.x + 260, player.pos.z + 260)) {
     if (b.dead) continue;
@@ -676,11 +684,18 @@ function frame(now) {
     camera.position.set(Math.sin(a) * 650 - 150, 330, Math.cos(a) * 650 + 150); camera.lookAt(-150, 60, 150);
   }
   pipeline ? pipeline.render(now / 1000) : renderer.render(scene, camera);
+  if (player && look.first && !look.scope && player.hp > 0) cockpit.render();
   requestAnimationFrame(frame);
 }
 function step(dt) {
   updateCamera(dt);
   player.update(dt);
+  const axis = (a, b) => (keys[a] ? 1 : 0) - (keys[b] ? 1 : 0);
+  cockpit.update(dt, {
+    speed: player.flying ? player.vel.length() : player.speed, yaw: player.yaw, altitude: player.pos.y, climb: player.vel.y, roll: player.tilt.z, pitch: player.tilt.x,
+    throttle: axis('KeyW', 'KeyS'), turn: axis('KeyA', 'KeyD'), lift: axis('Space', 'KeyC'), map: mapImage,
+  }, player, camera, shake);
+  setCabin(look.first || look.scope);
   collideVehicles();
   updateShells(dt);
   wreckage.update(dt);
@@ -717,6 +732,8 @@ async function load() {
   world = new World(scene, data, fx, assets, roads);
   $('loading').textContent = 'Loading vehicles…';
   await loadModels();
+  cockpit = new Cockpit(renderer, scene.environment);
+  cockpit.scene.environmentIntensity = 0.3;
   peds = new Pedestrians(scene, world, roads, fx);
   traffic = new Traffic(scene, world, roads, fx, 130, cityId);
   traffic.peds = peds; traffic.wreckage = wreckage;

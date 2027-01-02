@@ -5,7 +5,7 @@ const SHOTS = ['cannon', 'auto', 'hmg', 'mg', 'thump', 'rocket', 'missile', 'boo
 // volume of each effect at the vehicle
 const LEVEL = { cannon: 1, auto: 0.8, hmg: 0.7, mg: 0.5, thump: 0.7, rocket: 0.7, missile: 0.7, boom: 0.9, boom_big: 1, collapse: 1, crash: 0.8, crunch: 0.5, glass: 0.4 };
 
-let ac, out;
+let ac, out, cabin, inside = false;
 const buffers = {}, layers = {}, playing = {};
 let minigunUntil = 0;
 
@@ -34,7 +34,9 @@ export function initAudio() {
   const limiter = ac.createDynamicsCompressor();
   limiter.threshold.value = -10; limiter.ratio.value = 8;
   limiter.connect(ac.destination);
-  out = ac.createGain(); out.gain.value = 0.9; out.connect(limiter);
+  // inside armour or a canopy the high notes are dulled
+  cabin = ac.createBiquadFilter(); cabin.type = 'lowpass'; cabin.frequency.value = inside ? 2600 : 20000; cabin.connect(limiter);
+  out = ac.createGain(); out.gain.value = 0.9; out.connect(cabin);
   for (const name of [...LOOPS, ...SHOTS]) {
     fetch(`assets/audio/${name}.mp3`).then(r => r.arrayBuffer()).then(data => ac.decodeAudioData(data)).then(b => {
       if (!LOOPS.includes(name)) { buffers[name] = normalise(b, 0.9); return; }
@@ -45,6 +47,12 @@ export function initAudio() {
       layers[name] = { source, gain };
     }).catch(e => console.warn(`sound ${name} unavailable`, e));
   }
+}
+
+export function setCabin(on) {
+  if (on === inside) return;
+  inside = on;
+  cabin?.frequency.setTargetAtTime(on ? 2600 : 20000, ac.currentTime, 0.1);
 }
 
 function set(name, volume, rate = 1) {
