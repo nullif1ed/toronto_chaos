@@ -231,11 +231,12 @@ class Player {
     g.rotation.order = 'YXZ'; g.rotation.set(this.tilt.x, this.yaw, this.tilt.z);
     // slew the turret toward the aim point
     g.updateMatrixWorld(true);
-    const local = m.body.worldToLocal(this.aim.clone()).sub(m.turret.position);
+    // measured where the turret is mounted, which may be a node inside the model
+    const local = m.turret.parent.worldToLocal(this.aim.clone()).sub(m.turret.position);
     const yaw = Math.atan2(local.x, local.z);
     const pitch = Math.atan2(local.y - m.gun.position.y, Math.hypot(local.x, local.z));
     const slew = this.flying ? 12 : this.spec.kind === 'tank' ? 1.8 : 3.2;
-    if (m.turret.parent === m.body) m.turret.rotation.y += clamp(angleDiff(yaw, m.turret.rotation.y), -slew * dt, slew * dt);
+    if (!m.turret.parent.isScene) m.turret.rotation.y += clamp(angleDiff(yaw, m.turret.rotation.y), -slew * dt, slew * dt);
     m.gun.rotation.x += clamp(-clamp(pitch, this.flying ? -1.3 : -0.2, this.flying ? 0.4 : 1.1) - m.gun.rotation.x, -slew * dt, slew * dt);
     g.updateMatrixWorld(true);
     for (const mz of m.muzzles) if (mz.pylon) {
