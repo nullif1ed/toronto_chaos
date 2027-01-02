@@ -1,7 +1,10 @@
 // Police and military response: 911 calls, dispatch, unit AI and enemy fire.
 import * as THREE from '../vendor/three.module.min.js';
 import { Pedestrians } from './actors.js';
-import { buildModel, VEHICLES, WEAPONS } from './vehicles.js';
+import { VEHICLES } from './vehicles.js';
+import { buildModel, policeModel } from './models.js';
+import { Path } from './lanes.js';
+import { overlap } from './collide.js';
 import { sound } from './audio.js';
 import { rand, pick, clamp, angleDiff } from './util.js';
 
@@ -13,35 +16,18 @@ const PLAN = [
 ];
 const STATUS = ['', 'Police responding', 'Police backup en route', 'Tactical units deployed', 'Military deployed', 'Armour and air support inbound'];
 
-// armor is the weapon power needed to hurt it at all: 1 any gun, 2 cannon/explosive, 8 anti-armour
+// armor is compared with each weapon's penetration (1 rifle calibre ... 5 main gun)
 const TYPES = {
-  cruiser: { hp: 40, speed: 24, range: 30, armor: 0, crew: 2, heat: 30 },
-  swat: { hp: 110, speed: 20, range: 35, armor: 1, crew: 4, heat: 45 },
-  jltv: { hp: 160, speed: 22, range: 70, armor: 1, crew: 3, heat: 60, gun: { reload: 0.16, dmg: 7, hit: 0.5, sound: 'hmg' } },
-  lav: { hp: 280, speed: 18, range: 120, armor: 2, crew: 4, heat: 100, gun: { reload: 0.45, shell: 300, radius: 2.6, power: 2, pen: 3, dmg: 26, wall: 8, sound: 'auto' } },
-  tank: { hp: 520, speed: 13, range: 170, armor: 8, crew: 0, heat: 180, gun: { reload: 5.5, shell: 260, radius: 7, power: 12, pen: 5, dmg: 150, wall: 80, sound: 'cannon' } },
-  heli: { hp: 170, speed: 40, range: 150, armor: 1, crew: 0, heat: 150, gun: { reload: 0.14, dmg: 6, hit: 0.4, sound: 'auto' }, rocket: { reload: 6, shell: 130, radius: 5, power: 8, pen: 4, dmg: 60, wall: 30, sound: 'rocket', trail: true } },
+  cruiser: { hp: 45, mass: 2, speed: 24, range: 30, armor: 0, crew: 2, heat: 30 },
+  swat: { hp: 160, mass: 7, speed: 20, range: 35, armor: 1, crew: 4, heat: 45 },
+  jltv: { hp: 230, mass: 12, speed: 22, range: 70, armor: 2, crew: 3, heat: 60, gun: { reload: 0.16, dmg: 7, hit: 0.5, sound: 'hmg' } },
+  lav: { hp: 360, mass: 28, speed: 18, range: 120, armor: 3, crew: 4, heat: 100, gun: { reload: 0.45, shell: 300, radius: 2.6, power: 2, pen: 3, dmg: 26, wall: 8, sound: 'auto' } },
+  tank: { hp: 820, mass: 64, speed: 13, range: 170, armor: 5, crew: 0, heat: 180, gun: { reload: 5.5, shell: 260, radius: 7, power: 12, pen: 5, dmg: 150, wall: 80, sound: 'cannon' } },
+  heli: { hp: 170, mass: 8, speed: 40, range: 150, armor: 1, crew: 0, heat: 150, gun: { reload: 0.14, dmg: 6, hit: 0.4, sound: 'auto' }, rocket: { reload: 6, shell: 130, radius: 5, power: 8, pen: 4, dmg: 60, wall: 30, sound: 'rocket', trail: true } },
 };
-
-function policeCar(swat) {
-  const g = new THREE.Group();
-  const m = c => new THREE.MeshLambertMaterial({ color: c });
-  const box = (w, h, d, mat, x, y, z) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); b.position.set(x, y, z); b.castShadow = true; g.add(b); return b; };
-  const dark = m(0x15171c), white = m(0xeef0f2), glass = m(0x22313f);
-  if (swat) {
-    box(2.4, 1.7, 5.4, dark, 0, 1.55, -0.3); box(2.3, 1.2, 1.4, dark, 0, 1.3, 3); box(2.2, 0.6, 0.1, glass, 0, 2, 2.45);
-    box(2.42, 0.25, 5.4, white, 0, 1.5, -0.3);
-  } else {
-    box(2, 0.65, 4.7, dark, 0, 0.75, 0); box(2.04, 0.5, 1.8, white, 0, 0.82, -0.1);
-    box(1.8, 0.6, 2.2, glass, 0, 1.38, -0.2); box(1.85, 0.12, 1.9, white, 0, 1.72, -0.2);
-  }
-  const y = swat ? 2.5 : 1.88, red = new THREE.MeshBasicMaterial({ color: 0xff2020 }), blue = new THREE.MeshBasicMaterial({ color: 0x2060ff });
-  box(0.6, 0.18, 0.35, red, -0.35, y, -0.2); box(0.6, 0.18, 0.35, blue, 0.35, y, -0.2);
-  for (const x of [-1, 1]) for (const z of [-1.5, 1.5]) {
-    const w = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.44, 0.35, 12), dark); w.rotation.z = Math.PI / 2; w.position.set(x * (swat ? 1.15 : 0.95), 0.44, z); g.add(w);
-  }
-  return { group: g, lights: [red, blue] };
-}
+// How much of a hit gets through: heavier weapons than the armour do full damage.
+const penetration = (pen, armor) => pen > armor ? 1 : pen === armor ? 0.6 : pen === armor - 1 ? 0.12 : 0;
+const localRay = new THREE.Ray(), inverse = new THREE.Matrix4(), hitAt = new V(), grown = new THREE.Box3();
 
 // Officers and soldiers share the pedestrians' bodies and ragdoll physics.
 class Forces extends Pedestrians {
@@ -64,6 +50,7 @@ class Forces extends Pedestrians {
 export class Response {
   constructor(scene, world, roads, fx, peds, opts) {
     Object.assign(this, { scene, world, roads, fx, peds, opts });
+    this.messageAt = 0;
     this.forces = new Forces(scene, world, roads, fx);
     this.units = [];
     peds.onReport = () => this.report();
@@ -71,7 +58,7 @@ export class Response {
   }
   reset() {
     for (const u of this.units) this.scene.remove(u.model.group);
-    this.units = []; this.forces.clear();
+    this.units = []; this.forces.clear(); this.opts.wreckage?.clear();
     this.heat = 0; this.level = 0; this.reported = false; this.quiet = 0; this.spawnCool = 0; this.callCool = 1; this.calling = null; this.killed = 0;
   }
   // The player did something a witness would report.
@@ -95,20 +82,24 @@ export class Response {
 
   spawn(type, player) {
     const t = TYPES[type];
-    const e = this.roads.near(this.roads.edges, player.pos.x, player.pos.z, 140, 300);
-    if (!e || this.world.isWater(e.a.x, e.a.z)) return;
+    const e = this.roads.near(this.roads.edges, player.pos.x, player.pos.z, 130, 300);
+    if (!e || this.world.isWater(e.a.x, e.a.z)) return null;
     const canada = this.opts.canada;
     let model;
-    if (type === 'cruiser' || type === 'swat') model = policeCar(type === 'swat');
+    if (type === 'cruiser' || type === 'swat') model = policeModel(type === 'swat');
     else {
       const id = { jltv: canada ? 'tapv' : 'jltv', lav: canada ? 'lav6' : 'stryker', tank: canada ? 'leopard' : 'abrams', heli: canada ? 'griffon' : 'apache' }[type];
       model = buildModel(VEHICLES.find(v => v.id === id));
     }
-    const u = { type, t, model, hp: t.hp, edge: e, s: 0, pos: new V(e.a.x, type === 'heli' ? 90 : 0, e.a.z), yaw: Math.atan2(e.dx, e.dz),
-      cool: rand(2, 4), rcool: rand(4, 8), crew: t.crew, orbit: rand(0, 6), dead: false, timer: 0, vel: new V() };
-    model.group.position.copy(u.pos);
+    const path = new Path(0); path.add(e);
+    const at = path.at(0);
+    const u = { type, t, model, hp: t.hp, path, s: 0, speed: 0, avoid: 0, steer: 0, roll: 0, reverse: 0, stuck: 0, waited: 0, ended: 0, recent: [], panic: 1, fx: player.pos.x, fz: player.pos.z, top: t.speed,
+      i: 1000 + this.units.length, pos: new V(at.x, type === 'heli' ? 90 : 0, at.z), rot: new THREE.Euler(), yaw: Math.atan2(at.tx, at.tz), trackHp: t.hp * 0.35, gunHp: t.hp * 0.3, stage: 0,
+      cool: rand(2, 4), rcool: rand(4, 8), crew: t.crew, orbit: rand(0, 6), dead: false, timer: 0, vel: new V(), planIn: 0 };
+    model.group.position.copy(u.pos); model.group.rotation.y = u.yaw;
     this.scene.add(model.group);
     this.units.push(u);
+    return u;
   }
 
   clearShot(from, target) {
@@ -139,40 +130,39 @@ export class Response {
     this.opts.fireShell(from, dir, w);
   }
 
-  drive(u, dt, player) {
+  drive(u, dt, player, obstacles) {
     const t = u.t, dist = Math.hypot(player.pos.x - u.pos.x, player.pos.z - u.pos.z);
     const eye = u.pos.clone(); eye.y += 2.8;
-    u.seen = (u.seenTimer -= dt) > 0 ? u.seen : (u.seenTimer = 0.4, dist < t.range && this.clearShot(eye, player.center()));
-    u.seenTimer ||= 0;
-    if (!u.seen || dist > t.range * 0.8) {
-      u.s += t.speed * dt;
-      while (u.s > u.edge.len) {
-        u.s -= u.edge.len;
-        const node = u.edge.b;
-        let opts = node.any.filter(e => e.b !== u.edge.a);
-        if (!opts.length) opts = node.any;
-        const score = e => Math.hypot(e.b.x - player.pos.x, e.b.z - player.pos.z) + Math.random() * 45;
-        u.edge = opts.reduce((a, b) => score(a) < score(b) ? a : b);
-      }
-      const e = u.edge;
-      const tx = e.a.x + e.dx * u.s - e.dz * 1.8, tz = e.a.z + e.dz * u.s + e.dx * 1.8;
-      u.pos.x += (tx - u.pos.x) * Math.min(1, dt * 5); u.pos.z += (tz - u.pos.z) * Math.min(1, dt * 5);
-      u.yaw += angleDiff(Math.atan2(e.dx, e.dz), u.yaw) * Math.min(1, dt * 6);
-    } else if (u.crew) { // dismount
+    if ((u.seenIn = (u.seenIn || 0) - dt) <= 0) { u.seenIn = 0.4; u.seen = dist < t.range && this.clearShot(eye, player.center()); }
+    // plan the shortest route toward the player
+    if ((u.planIn -= dt) <= 0) {
+      u.planIn = 2;
+      const last = u.path.last;
+      if (u.path.length - u.s < 70) for (const e of this.roads.route(last, player.pos.x, player.pos.z).slice(0, 8)) u.path.add(e);
+    }
+    const halt = u.immobile || (u.seen && dist < t.range * 0.8) || dist < 14;
+    u.top = halt ? 0 : t.speed;
+    u.fx = 2 * u.pos.x - player.pos.x; u.fz = 2 * u.pos.z - player.pos.z; // fallback heading if no route
+    const beforeYaw = u.yaw;
+    if (!u.immobile) this.opts.traffic.drive(u, dt, obstacles);
+    if (halt && Math.abs(u.speed) < 1 && u.crew && (u.seen || dist < 40)) { // dismount
       for (let i = 0; i < u.crew; i++) {
-        const side = i % 2 ? 1 : -1;
-        this.forces.deploy(u.pos.x + Math.cos(u.yaw) * side * 2.2 - Math.sin(u.yaw) * (i >> 1) * 1.5, u.pos.z - Math.sin(u.yaw) * side * 2.2 - Math.cos(u.yaw) * (i >> 1) * 1.5, t.armor > 0 && u.type !== 'swat');
+        const side = i % 2 ? 1 : -1, out = u.model.hw + 0.9;
+        this.forces.deploy(u.pos.x + Math.cos(u.yaw) * side * out - Math.sin(u.yaw) * (i >> 1) * 1.5, u.pos.z - Math.sin(u.yaw) * side * out - Math.cos(u.yaw) * (i >> 1) * 1.5, t.armor > 0 && u.type !== 'swat');
       }
       u.crew = 0;
     }
     const g = u.model.group;
     g.position.copy(u.pos); g.rotation.y = u.yaw;
+    u.model.body.rotation.z = u.roll;
+    for (const w of u.model.wheels) { w.spin.rotation.x += u.speed * dt / w.r; if (w.steer) w.pivot.rotation.y = u.steer * w.steer; }
+    for (const tr of u.model.tracks) tr.mat.map.offset.x -= (u.speed - tr.side * (u.yaw - beforeYaw) / dt * 1.6) * dt * 4.5;
     if (u.model.lights) {
       const on = (performance.now() / 180 | 0) % 2;
       u.model.lights[0].color.set(on ? 0xff2020 : 0x400808); u.model.lights[1].color.set(on ? 0x081040 : 0x2060ff);
     }
     const gun = t.gun;
-    if (!gun) return;
+    if (!gun || u.disarmed) return;
     const yaw = Math.atan2(player.pos.x - u.pos.x, player.pos.z - u.pos.z) - u.yaw;
     const turret = u.model.turret, off = angleDiff(yaw, turret.rotation.y);
     turret.rotation.y += clamp(off, -1.4 * dt, 1.4 * dt);
@@ -180,7 +170,7 @@ export class Response {
     if ((u.cool -= dt) > 0 || !u.seen || Math.abs(off) > 0.15) return;
     u.cool = gun.reload * rand(1, 1.6);
     g.updateMatrixWorld(true);
-    const from = u.model.muzzles[0].getWorldPosition(new V());
+    const from = u.model.muzzles[0].o.getWorldPosition(new V());
     gun.shell ? this.launch(from, player, gun) : this.shoot(from, player, gun.dmg, gun.hit, gun.sound);
   }
 
@@ -190,13 +180,15 @@ export class Response {
     const h = this.world.buildingAt(u.pos.x, u.pos.z);
     if (h) want.y = Math.max(want.y, h.h + 20);
     const step = want.sub(u.pos);
+    if (u.tailGone) { u.orbit += dt * 2; u.yaw += dt * 3; }
     if (step.length() > u.t.speed) step.setLength(u.t.speed);
     u.vel.lerp(step, Math.min(1, dt));
     u.pos.addScaledVector(u.vel, dt);
     const g = u.model.group;
-    u.yaw += angleDiff(Math.atan2(player.pos.x - u.pos.x, player.pos.z - u.pos.z), u.yaw) * Math.min(1, dt * 2);
+    if (!u.tailGone) u.yaw += angleDiff(Math.atan2(player.pos.x - u.pos.x, player.pos.z - u.pos.z), u.yaw) * Math.min(1, dt * 2);
     g.position.copy(u.pos); g.rotation.set(0.1, u.yaw, 0, 'YXZ');
     for (const { r, axis } of u.model.rotors) r.rotation[axis] += dt * 31;
+    if (u.disarmed) return;
     const from = u.pos.clone(); from.y -= 1.5;
     u.cool -= dt; u.rcool -= dt;
     if (from.distanceTo(player.center()) > u.t.range || !this.clearShot(from, player.center())) return;
@@ -257,56 +249,111 @@ export class Response {
           if (this.units.filter(u => !u.dead && u.type === type).length < n) { this.spawn(type, player); break; }
       }
     }
+    const obstacles = this.units.filter(u => u.type !== 'heli').map(u => ({ x: u.pos.x, z: u.pos.z, r: u.model.hw, ref: u }));
+    for (const c of this.opts.traffic.list) if (!c.off) obstacles.push({ x: c.pos.x, z: c.pos.z, r: 1.3, ref: c });
+    if (!player.flying) obstacles.push({ x: player.pos.x, z: player.pos.z, r: player.model.hw + 0.4 });
     for (const u of this.units) {
+      const smoke = u.hp / u.t.hp;
+      if (!u.dead && smoke < 0.5 && Math.random() < dt * (smoke < 0.25 ? 14 : 6))
+        this.fx.smoke.emit({ x: u.pos.x, y: u.pos.y + 2, z: u.pos.z, vy: rand(1.5, 3), vx: rand(-0.5, 0.5), r: 0.14, g: 0.14, b: 0.14, a: 0.6, s: 1.2, grow: 1.6, drag: 0.3, life: rand(2, 4) });
       if (u.dead) {
         u.timer += dt;
-        if (u.type === 'heli' && u.pos.y > 0) {
+        if (u.type === 'heli' && !u.crashed) {
           u.vel.y -= 14 * dt; u.pos.addScaledVector(u.vel, dt);
-          u.model.group.position.copy(u.pos); u.model.group.rotation.y += dt * 5;
-          if (u.pos.y <= 0 || this.world.buildingAt(u.pos.x, u.pos.z, u.pos.y)) {
-            this.opts.explode(u.pos.clone(), { radius: 7, power: 8, pen: 4, dmg: 30 });
-            u.pos.y = 0; u.model.group.position.y = 0.8; u.model.group.rotation.z = 0.7; this.fx.fireAt(u.pos.x, 1, u.pos.z);
+          u.model.group.position.copy(u.pos); u.model.group.rotation.y += dt * 5; u.model.group.rotation.z += dt * 0.6;
+          if (u.pos.y <= 1.2 || this.world.buildingAt(u.pos.x, u.pos.z, u.pos.y)) {
+            u.crashed = true;
+            this.opts.explode(u.pos.clone(), { radius: 7, power: 8, pen: 4, dmg: 30, av: 90 });
+            u.pos.y = 1.2; u.model.group.position.y = 1.2; u.model.group.rotation.set(0, u.yaw, 0.6);
+            this.opts.wreckage.destroy(u.model); this.fx.fireAt(u.pos.x, 1, u.pos.z);
           }
         }
         continue;
       }
-      u.type === 'heli' ? this.fly(u, dt, player) : this.drive(u, dt, player);
+      u.type === 'heli' ? this.fly(u, dt, player) : this.drive(u, dt, player, obstacles);
       if (Math.hypot(u.pos.x - player.pos.x, u.pos.z - player.pos.z) > 450) u.gone = true;
     }
     this.units = this.units.filter(u => {
-      if (u.gone || (u.dead && u.timer > 30)) { this.scene.remove(u.model.group); return false; }
+      if (u.gone || (u.dead && u.timer > 60)) { this.scene.remove(u.model.group); return false; }
       return true;
     });
     this.footSoldiers(dt, player);
   }
 
-  hurt(u, amount, power) {
-    if (u.dead || power < u.t.armor) return;
-    u.hp -= amount; this.quiet = 0;
-    if (u.hp > 0) return;
-    u.dead = true; this.killed++; this.crime(u.t.heat);
-    u.model.group.traverse(o => { if (o.material) { o.material = o.material.clone(); o.material.color.multiplyScalar(0.18); } });
+  say(text) { if (performance.now() > this.messageAt) { this.messageAt = performance.now() + 2500; this.opts.notify(text); } }
+
+  // One weapon strike. zone: hull, turret, track, tail, rotor or wing. scale < 1 for splash.
+  hurt(u, w, zone = 'hull', dir = null, scale = 1) {
+    if (u.dead) return;
+    // running gear, tails and rotors are less protected than the hull
+    const soft = zone === 'track' || zone === 'tail' || zone === 'rotor';
+    const armor = Math.max(0, u.t.armor - (soft ? 1 : 0));
+    let factor = penetration(w.pen, armor);
+    if (!factor) { if (scale === 1) this.say('No penetration: use a heavier weapon'); return; }
+    if (dir && u.type !== 'heli') { // rear and side armour are thinner
+      const along = dir.x * Math.sin(u.yaw) + dir.z * Math.cos(u.yaw);
+      factor *= along > 0.5 ? 1.7 : Math.abs(along) < 0.5 ? 1.3 : 1;
+    }
+    const dmg = w.av * factor * scale;
+    this.quiet = 0;
+    u.hp -= dmg * (soft ? 0.5 : 1);
+    if (zone === 'track' && (u.trackHp -= dmg) <= 0 && !u.immobile) {
+      u.immobile = true; u.speed = 0; this.opts.wreckage.shed(u.model, ['wheel', 'track'], 1, 4); this.say('Running gear destroyed: target immobilised');
+    }
+    if (zone === 'turret' && (u.gunHp -= dmg) <= 0 && !u.disarmed && u.t.gun) {
+      u.disarmed = true; this.opts.wreckage.shed(u.model, ['sight', 'launcher', 'hatch'], 2, 5); this.say('Turret hit: gun disabled');
+    }
+    if (zone === 'tail' && u.type === 'heli' && u.hp < u.t.hp * 0.6 && !u.tailGone) {
+      u.tailGone = true; this.opts.wreckage.shed(u.model, ['tailblade'], 2, 8); this.say('Tail rotor hit: helicopter out of control');
+      u.hp = Math.min(u.hp, u.t.hp * 0.25);
+    }
+    // parts shake loose as the damage mounts
+    const stage = Math.floor((1 - Math.max(0, u.hp) / u.t.hp) * 4);
+    if (stage > u.stage) { this.opts.wreckage.shed(u.model, ['panel', 'door', 'mirror', 'antenna', 'stowage', 'lightbar'], stage - u.stage, 5); u.stage = stage; }
+    if (u.hp <= 0) this.kill(u);
+  }
+  kill(u) {
+    u.dead = true; u.speed = 0; this.killed++; this.crime(u.t.heat);
     this.fx.explosion(u.pos.x, u.pos.y + 1.5, u.pos.z, 5);
     sound('boom', 30);
-    if (u.type === 'heli') u.vel.y = 2;
-    else this.fx.fireAt(u.pos.x, 1.5, u.pos.z, 30);
+    if (u.type === 'heli') { u.vel.y = 2; return; }
+    this.opts.wreckage.destroy(u.model);
+    this.fx.fireAt(u.pos.x, 1.8, u.pos.z, 40);
   }
-  blast(p, radius, power) {
+  blast(p, w, direct = null) {
     for (const u of this.units) {
+      if (u === direct) continue;
       const d = Math.hypot(u.pos.x - p.x, u.pos.y + 1.5 - p.y, u.pos.z - p.z);
-      if (d < radius + 2) this.hurt(u, radius * (power >= 8 ? 22 : 9) * (1 - d / (radius + 4)), power);
+      if (d < w.radius + 2) this.hurt(u, w, 'hull', null, 0.5 * (1 - d / (w.radius + 4)));
     }
-    this.forces.blast(p.x, p.y, p.z, radius);
+    this.forces.blast(p.x, p.y, p.z, w.radius);
+  }
+  // Airburst fuze: a cannon shell passing close to a helicopter bursts beside it.
+  proximity(from, dir, step) {
+    for (const u of this.units) {
+      if (u.type !== 'heli' || u.dead) continue;
+      const t = clamp(hitAt.copy(u.pos).sub(from).dot(dir), 0, step);
+      if (hitAt.copy(from).addScaledVector(dir, t).distanceTo(u.pos) < 3.5) return { t, unit: u, zone: 'hull', point: hitAt.clone() };
+    }
+    return null;
   }
   raycast(o, d, max, pad) {
     let best = this.forces.raycast(o, d, max, pad);
     let t0 = best ? best.t : max;
     for (const u of this.units) {
-      const cy = u.pos.y + 1.6, t = (u.pos.x - o.x) * d.x + (cy - o.y) * d.y + (u.pos.z - o.z) * d.z;
-      if (t < 0 || t > t0) continue;
-      const ex = o.x + d.x * t - u.pos.x, ey = o.y + d.y * t - cy, ez = o.z + d.z * t - u.pos.z;
-      const r = u.type === 'cruiser' ? 2.2 : 3;
-      if (ex * ex + ey * ey + ez * ez < r * r) { t0 = t; best = { t, unit: u, point: o.clone().addScaledVector(d, t) }; }
+      // skip units nowhere near the ray
+      const along = (u.pos.x - o.x) * d.x + (u.pos.y - o.y) * d.y + (u.pos.z - o.z) * d.z;
+      if (along < -10 || along > t0 + 10) continue;
+      u.model.group.updateMatrixWorld();
+      localRay.origin.copy(o); localRay.direction.copy(d);
+      localRay.applyMatrix4(inverse.copy(u.model.group.matrixWorld).invert());
+      for (const { zone, box } of u.model.boxes) {
+        grown.copy(box);
+        if (u.type === 'heli') grown.expandByScalar(0.4);
+        if (!localRay.intersectBox(grown, hitAt)) continue;
+        const t = hitAt.distanceTo(localRay.origin);
+        if (t < t0) { t0 = t; best = { t, unit: u, zone, point: o.clone().addScaledVector(d, t) }; }
+      }
     }
     return best;
   }

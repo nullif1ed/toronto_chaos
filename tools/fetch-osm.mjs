@@ -1,106 +1,161 @@
 // Downloads city centres from OpenStreetMap and writes data/<city>.json.
 // Usage: node tools/fetch-osm.mjs [city ...]   (data (c) OpenStreetMap contributors, ODbL)
+// Run fetch-traffic.mjs afterwards.
 import { writeFileSync } from 'node:fs';
 
-const CITIES = { // [south, west, north, east]
-  toronto: [43.6385, -79.3945, 43.6545, -79.3745],
-  vancouver: [49.2780, -123.1260, 49.2920, -123.1060],
-  montreal: [45.4950, -73.5790, 45.5100, -73.5550],
-  ottawa: [45.4160, -75.7090, 45.4300, -75.6890],
-  newyork: [40.7020, -74.0190, 40.7160, -74.0010],
-  chicago: [41.8750, -87.6360, 41.8890, -87.6170],
+// bbox: [south, west, north, east]. spawns: [label, OSM name pattern, fallback lat, fallback lon]
+const CITIES = {
+  toronto: { bbox: [43.6385, -79.3945, 43.6545, -79.3745], spawns: [
+    ['Union Station', /^Union Station$/, 43.6453, -79.3806], ['CN Tower', /^CN Tower$/, 43.6426, -79.3871], ['Rogers Centre', /^Rogers Centre$/, 43.6414, -79.3894],
+    ['City Hall / Nathan Phillips Square', /^Nathan Phillips Square$/, 43.6525, -79.3835], ['Yonge & Dundas (Sankofa Square)', /^(Sankofa|Yonge.Dundas) Square$/, 43.6561, -79.3802],
+    ['Scotiabank Arena', /^Scotiabank Arena$/, 43.6435, -79.3791], ['St. Lawrence Market', /^St\.? Lawrence Market/, 43.6487, -79.3716]] },
+  vancouver: { bbox: [49.2780, -123.1260, 49.2920, -123.1060], spawns: [
+    ['Canada Place', /^Canada Place$/, 49.2888, -123.1111], ['Waterfront Station', /^Waterfront( Station)?$/, 49.2857, -123.1115], ['Vancouver Art Gallery', /^Vancouver Art Gallery$/, 49.2830, -123.1207],
+    ['BC Place', /^BC Place/, 49.2767, -123.1119], ['Rogers Arena', /^Rogers Arena$/, 49.2778, -123.1089], ['Victory Square', /^Victory Square/, 49.2822, -123.1105]] },
+  montreal: { bbox: [45.4950, -73.5790, 45.5100, -73.5550], spawns: [
+    ['Place Ville Marie', /^(1 )?Place Ville.Marie$/, 45.5017, -73.5686], ['Centre Bell', /^Centre Bell$/, 45.4960, -73.5693], ['Place des Arts', /^Place des Arts$/, 45.5080, -73.5668],
+    ['Notre-Dame Basilica', /^Basilique Notre-Dame/, 45.5045, -73.5561], ['Square Dorchester', /^Square Dorchester$/, 45.4994, -73.5708], ['Complexe Desjardins', /^Complexe Desjardins$/, 45.5075, -73.5640]] },
+  ottawa: { bbox: [45.4160, -75.7090, 45.4300, -75.6890], spawns: [
+    ['Parliament Hill', /^(Parliament Hill|Centre Block)/, 45.4236, -75.7009], ['National War Memorial', /^National War Memorial$/, 45.4236, -75.6955], ['Château Laurier', /Château Laurier/, 45.4255, -75.6950],
+    ['ByWard Market', /^ByWard Market( Building)?$/, 45.4275, -75.6920], ['Rideau Centre', /Rideau Centre$/, 45.4251, -75.6919], ['Supreme Court', /^Supreme Court of Canada/, 45.4219, -75.7054]] },
+  newyork: { bbox: [40.7020, -74.0190, 40.7160, -74.0010], spawns: [
+    ['One World Trade Center', /^One World Trade Center$/, 40.7127, -74.0134], ['Wall Street / Stock Exchange', /^New York Stock Exchange/, 40.7069, -74.0113], ['City Hall', /^(New York )?City Hall$/, 40.7128, -74.0060],
+    ['Battery Park', /^(The )?Battery( Park)?$/, 40.7033, -74.0170], ['Trinity Church', /^Trinity Church/, 40.7081, -74.0122], ['Brooklyn Bridge approach', /^Brooklyn Bridge$/, 40.7115, -74.0040]] },
+  chicago: { bbox: [41.8750, -87.6360, 41.8890, -87.6170], spawns: [
+    ['Willis Tower', /^Willis Tower$/, 41.8789, -87.6352], ['Millennium Park / Cloud Gate', /^Cloud Gate$/, 41.8827, -87.6233], ['Art Institute', /^(The )?Art Institute of Chicago$/, 41.8796, -87.6237],
+    ['Daley Plaza', /^(Richard J\. )?Daley Plaza$/, 41.8839, -87.6301], ['Chicago Theatre', /^Chicago Theatre$/, 41.8855, -87.6275], ['DuSable Bridge', /^DuSable Bridge$/, 41.8887, -87.6244]] },
 };
-for (const city of process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(CITIES)) await build(city);
-
-async function build(city) {
-const [S, W, N, E] = CITIES[city];
-const BBOX = { s: S, w: W, n: N, e: E };
-const LAT0 = (BBOX.s + BBOX.n) / 2, LON0 = (BBOX.w + BBOX.e) / 2;
-const MX = 111320 * Math.cos(LAT0 * Math.PI / 180), MZ = 110950;
-// x = east, z = south, metres from the box centre
-const proj = p => [Math.round((p.lon - LON0) * MX * 10) / 10, Math.round((LAT0 - p.lat) * MZ * 10) / 10];
-const b = `${BBOX.s},${BBOX.w},${BBOX.n},${BBOX.e}`;
-const query = `[out:json][timeout:180];(
- way["building"](${b}); relation["building"](${b}); way["building:part"](${b});
- way["highway"](${b}); way["railway"="rail"](${b});
- way["leisure"~"park|garden"](${b}); way["natural"="water"](${b}); way["natural"="coastline"](${b});
- node["highway"="bus_stop"](${b});
-);out tags geom;
-rel["natural"="water"](${b})->.w; way(r.w)(${b}); out tags geom qt;`;
-
 const hosts = ['https://overpass.kumi.systems/api/interpreter', 'https://overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
-let json;
-for (let attempt = 0; attempt < 9 && !json; attempt++) {
-  const h = hosts[attempt % hosts.length];
-  try {
-    const r = await fetch(h, { method: 'POST', body: new URLSearchParams({ data: query }),
-      headers: { 'User-Agent': 'toronto-chaos-game/1.0' }, signal: AbortSignal.timeout(150000) });
-    if (!r.ok) throw new Error(r.status);
-    const j = await r.json();
-    if (j.remark) throw new Error(j.remark);
-    json = j;
-  } catch (e) { console.error(city, h, e.message); await new Promise(res => setTimeout(res, 8000)); }
+
+async function overpass(city, query) {
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const h = hosts[attempt % hosts.length];
+    try {
+      const r = await fetch(h, { method: 'POST', body: new URLSearchParams({ data: query }),
+        headers: { 'User-Agent': 'city-chaos-game/1.0' }, signal: AbortSignal.timeout(200000) });
+      if (!r.ok) throw new Error(r.status);
+      const j = await r.json();
+      if (j.remark) throw new Error(j.remark);
+      return j.elements;
+    } catch (e) { console.error(city, h, e.message); await new Promise(res => setTimeout(res, 8000)); }
+  }
+  throw new Error(`no Overpass server answered for ${city}`);
 }
-if (!json) { console.error('FAILED', city); return; }
 
 const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : null; };
-const heightOf = (t, id) => num(t.height) ?? (num(t['building:levels']) != null
-  ? num(t['building:levels']) * 3.6 + 1 : 9 + (id % 5) * 2.5);
 const area = p => { let a = 0; for (let i = 0, j = p.length - 1; i < p.length; j = i++) a += p[j][0] * p[i][1] - p[i][0] * p[j][1]; return Math.abs(a / 2); };
 const inside = (x, z, p) => { let c = false; for (let i = 0, j = p.length - 1; i < p.length; j = i++)
   if ((p[i][1] > z) !== (p[j][1] > z) && x < (p[j][0] - p[i][0]) * (z - p[i][1]) / (p[j][1] - p[i][1]) + p[i][0]) c = !c; return c; };
 const centroid = p => p.reduce((a, q) => [a[0] + q[0] / p.length, a[1] + q[1] / p.length], [0, 0]);
-const ring = g => { const p = g.map(proj); const f = p[0], l = p[p.length - 1]; if (f[0] === l[0] && f[1] === l[1]) p.pop(); return p; };
+const same = (a, b) => a[0] === b[0] && a[1] === b[1];
 
-const seen = new Set(), outlines = [], parts = [], roads = [], rails = [], parks = [], water = [], shore = [], stops = [];
-for (const el of json.elements) {
-  const t = el.tags || {};
-  // The second output block holds the untagged member ways that form the lake shore.
-  const key = el.type + el.id;
-  if (seen.has(key)) { continue; }
-  seen.add(key);
-  if (el.type === 'node') { stops.push(proj(el)); continue; }
-  const geoms = el.type === 'way' ? [el.geometry] : (el.members || []).filter(m => m.role === 'outer').map(m => m.geometry);
-  for (const g of geoms) {
-    if (!g || g.length < 2) continue;
-    if (t.building || t['building:part']) {
-      const p = ring(g);
-      if (p.length < 3 || area(p) < 25 || t.location === 'underground' || num(t.layer) < 0) continue;
-      if (t.building === 'roof' || t['building:part'] === 'roof') continue;
-      const o = { p, h: Math.round(heightOf(t, el.id) * 10) / 10, n: t.name || undefined,
-        t: t.building || 'part',
-        b: num(t.min_height) ?? (num(t['building:min_level']) != null ? num(t['building:min_level']) * 3.6 : undefined), m: t['building:material'] || undefined };
-      (t['building:part'] && !t.building ? parts : outlines).push(o);
-    } else if (t.highway) {
-      if (t.tunnel || t.indoor || num(t.layer) < 0 || t.area === 'yes') continue;
-      if (/^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|service|pedestrian|footway|living_street|motorway_link|trunk_link)/.test(t.highway))
-        roads.push({ p: g.map(proj), k: t.highway, n: t.name, o: t.oneway === 'yes' ? 1 : undefined, br: t.bridge ? 1 : undefined });
-    } else if (t.railway) { if (!t.tunnel) rails.push(g.map(proj)); }
-    else if (t.leisure) parks.push(ring(g));
-    else if (t.natural === 'water') water.push(g.map(proj));
-    else shore.push(g.map(proj));
+// Multipolygon members are often split into many ways; join them end to end into closed rings.
+function stitch(ways) {
+  const open = ways.map(w => [...w]), rings = [];
+  while (open.length) {
+    const r = open.shift();
+    for (let grew = true; grew && !same(r[0], r.at(-1));) {
+      grew = false;
+      for (let i = 0; i < open.length; i++) {
+        const w = open[i];
+        if (same(w[0], r.at(-1))) r.push(...w.slice(1));
+        else if (same(w.at(-1), r.at(-1))) r.push(...w.slice(0, -1).reverse());
+        else continue;
+        open.splice(i, 1); grew = true; break;
+      }
+    }
+    if (r.length > 3 && same(r[0], r.at(-1))) rings.push(r.slice(0, -1));
   }
+  return rings;
 }
-// Where an outline is detailed by building:part ways, use the parts for a truer skyline.
-const buildings = [];
-const used = new Set();
-for (const o of outlines) {
-  const mine = parts.filter(q => { const c = centroid(q.p); return inside(c[0], c[1], o.p); });
-  if (mine.reduce((s, q) => s + area(q.p), 0) > area(o.p) * 0.6) {
-    for (const q of mine) if (!used.has(q)) { used.add(q); buildings.push({ ...q, n: q.n || o.n, t: o.t }); }
-  } else buildings.push(o);
-}
-// Closed rings are ponds. Open shorelines (lakes, rivers, sea) are flood filled:
-// ground that cannot be reached from any building without crossing a shore is water.
-const closed = l => l.length > 3 && l[0][0] === l.at(-1)[0] && l[0][1] === l.at(-1)[1];
-const ponds = [...water, ...shore].filter(closed).map(l => l.slice(0, -1));
-const half = [Math.round((E - W) / 2 * MX), Math.round((N - S) / 2 * MZ)];
-const wet = [...ponds, ...flood(shore.filter(l => !closed(l)))];
-const out = { attribution: '© OpenStreetMap contributors (ODbL)', bbox: BBOX, origin: [LAT0, LON0], half, buildings, roads, rails, parks, water: wet, stops };
-writeFileSync(new URL(`../data/${city}.json`, import.meta.url), JSON.stringify(out));
-console.log(city, { stops: stops.length, buildings: buildings.length, roads: roads.length, water: wet.length });
 
-function flood(lines) {
+async function build(city) {
+  const { bbox: [S, W, N, E], spawns } = CITIES[city];
+  const LAT0 = (S + N) / 2, LON0 = (W + E) / 2, MX = 111320 * Math.cos(LAT0 * Math.PI / 180), MZ = 110950;
+  // x = east, z = south, metres from the box centre
+  const xz = (lat, lon) => [Math.round((lon - LON0) * MX * 10) / 10, Math.round((LAT0 - lat) * MZ * 10) / 10];
+  const line = g => g.filter(Boolean).map(p => xz(p.lat, p.lon));
+  const b = `${S},${W},${N},${E}`;
+  const elements = await overpass(city, `[out:json][timeout:180];(
+ way["building"](${b}); relation["building"](${b}); way["building:part"](${b});
+ way["highway"](${b}); way["railway"="rail"](${b});
+ way["leisure"~"park|garden"](${b}); relation["leisure"~"park|garden"](${b});
+ way["natural"="water"](${b}); relation["natural"="water"](${b}); way["natural"="coastline"](${b}); way["natural"="tree_row"](${b});
+ node["highway"~"^(bus_stop|traffic_signals|street_lamp)$"](${b}); node["amenity"~"^(bench|shelter|waste_basket)$"](${b}); node["natural"="tree"](${b});
+);out body geom qt;`);
+  const named = await overpass(city, `[out:json][timeout:120];(${spawns.map(s => `nwr["name"~"${s[1].source.replace(/\\/g, '\\\\')}"](${S - 0.002},${W - 0.002},${N + 0.002},${E + 0.002});`).join('')});out tags center qt;`);
+
+  const outlines = [], parts = [], roads = [], rails = [], parks = [], water = [], shore = [];
+  const points = { stops: [], signals: [], lamps: [], benches: [], shelters: [], bins: [], trees: [] };
+  for (const el of elements) {
+    const t = el.tags || {};
+    if (el.type === 'node') {
+      const key = { bus_stop: 'stops', traffic_signals: 'signals', street_lamp: 'lamps' }[t.highway]
+        || { bench: 'benches', shelter: 'shelters', waste_basket: 'bins' }[t.amenity] || (t.natural === 'tree' ? 'trees' : null);
+      if (key) points[key].push(xz(el.lat, el.lon));
+      continue;
+    }
+    if (el.type === 'way' && !el.geometry) continue;
+    // outer and inner rings of this element
+    let outers, inners = [];
+    if (el.type === 'relation') {
+      const role = r => stitch((el.members || []).filter(m => m.type === 'way' && m.geometry && (m.role || 'outer') === r).map(m => line(m.geometry)));
+      outers = role('outer'); inners = role('inner');
+    }
+    if (t.building || t['building:part']) {
+      if (el.type === 'way') outers = stitch([line(el.geometry)]);
+      if (t.location === 'underground' || num(t.layer) < 0 || t.building === 'roof' || t['building:part'] === 'roof') continue;
+      const levels = num(t['building:levels']), tagged = num(t.height);
+      const h = tagged ?? (levels != null ? levels * 3.6 + 1 : 8 + (el.id % 5) * 2);
+      for (const p of outers) {
+        if (p.length < 3 || area(p) < 25) continue;
+        const holes = inners.filter(q => area(q) > 30 && inside(...centroid(q), p));
+        const o = { p, holes: holes.length ? holes : undefined, h: Math.round(h * 10) / 10, est: tagged == null && levels == null ? 1 : undefined, n: t.name || undefined, t: t.building || 'part',
+          b: num(t.min_height) ?? (num(t['building:min_level']) != null ? num(t['building:min_level']) * 3.6 : undefined), m: t['building:material'] || undefined };
+        (t['building:part'] && !t.building ? parts : outlines).push(o);
+      }
+    } else if (t.highway) {
+      if ((t.tunnel && t.tunnel !== 'no') || t.indoor === 'yes' || num(t.layer) < 0 || num(t.level) < 0 || t.area === 'yes' || t.covered === 'yes') continue;
+      if (!/^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|service|pedestrian|footway|living_street)(_link)?$/.test(t.highway)) continue;
+      const lanes = num(t.lanes), width = num(t.width) ?? (lanes ? lanes * 3.3 : undefined);
+      roads.push({ p: line(el.geometry), k: t.highway.replace('_link', ''), n: t.name, o: t.oneway === 'yes' ? 1 : t.oneway === '-1' ? -1 : undefined,
+        w: width && width > 2 && width < 35 ? Math.round(width * 10) / 10 : undefined, br: t.bridge && t.bridge !== 'no' ? num(t.layer) ?? 1 : undefined });
+    } else if (t.railway) { if (!t.tunnel && !(num(t.layer) < 0)) rails.push(line(el.geometry)); }
+    else if (t.leisure) parks.push(...(el.type === 'way' ? stitch([line(el.geometry)]) : outers));
+    else if (t.natural === 'water') water.push(...(el.type === 'way' ? stitch([line(el.geometry)]) : outers));
+    else if (t.natural === 'coastline') shore.push(line(el.geometry));
+    else if (t.natural === 'tree_row') {
+      const l = line(el.geometry);
+      for (let i = 1; i < l.length; i++) for (let s = 0, len = Math.hypot(l[i][0] - l[i - 1][0], l[i][1] - l[i - 1][1]); s < len; s += 8)
+        points.trees.push([l[i - 1][0] + (l[i][0] - l[i - 1][0]) * s / len, l[i - 1][1] + (l[i][1] - l[i - 1][1]) * s / len]);
+    }
+  }
+  // Where an outline is detailed by building:part ways, use the parts for a truer skyline.
+  const buildings = [], used = new Set();
+  for (const o of outlines) {
+    const mine = parts.filter(q => inside(...centroid(q.p), o.p));
+    if (mine.reduce((s, q) => s + area(q.p), 0) > area(o.p) * 0.6) {
+      for (const q of mine) if (!used.has(q)) { used.add(q); buildings.push({ ...q, n: q.n || o.n, t: o.t }); }
+    } else buildings.push(o);
+  }
+  const half = [Math.round((E - W) / 2 * MX), Math.round((N - S) / 2 * MZ)];
+  // Closed shoreline rings are islands or ponds. Open shorelines are flood filled:
+  // ground that cannot be reached from any building without crossing a shore is water.
+  const closed = l => l.length > 3 && same(l[0], l.at(-1));
+  const wet = [...water, ...flood(shore.filter(l => !closed(l)), buildings, half)];
+  const spots = spawns.map(([label, pattern, lat, lon]) => {
+    const hit = named.find(el => pattern.test(el.tags?.name || '') && (el.center || el.lat));
+    const [x, z] = hit ? xz(hit.center?.lat ?? hit.lat, hit.center?.lon ?? hit.lon) : xz(lat, lon);
+    return { n: label, x: Math.max(-half[0] + 20, Math.min(half[0] - 20, x)), z: Math.max(-half[1] + 20, Math.min(half[1] - 20, z)), found: hit ? 1 : 0 };
+  });
+  const out = { attribution: '© OpenStreetMap contributors (ODbL)', bbox: { s: S, w: W, n: N, e: E }, origin: [LAT0, LON0], half,
+    spawns: spots, buildings, roads, rails, parks, water: wet, ...points };
+  writeFileSync(new URL(`../data/${city}.json`, import.meta.url), JSON.stringify(out));
+  console.log(city, JSON.stringify({ buildings: buildings.length, estimatedHeight: buildings.filter(x => x.est).length, holes: buildings.filter(x => x.holes).length,
+    roads: roads.length, ...Object.fromEntries(Object.entries(points).map(([k, v]) => [k, v.length])), spawnsFromOSM: spots.filter(s => s.found).length + '/' + spots.length }));
+}
+
+function flood(lines, buildings, half) {
   if (!lines.length) return [];
   const C = 6, HX = half[0] + 120, HZ = half[1] + 120, nx = Math.ceil(HX * 2 / C), nz = Math.ceil(HZ * 2 / C);
   const grid = new Uint8Array(nx * nz); // 1 = shore, 2 = land
@@ -116,7 +171,6 @@ function flood(lines) {
     const c = stack.pop(), i = c % nx;
     if (i > 0) seed(c - 1); if (i < nx - 1) seed(c + 1); if (c >= nx) seed(c - nx); if (c < nx * (nz - 1)) seed(c + nx);
   }
-  // merge water cells into rectangles
   const rects = [], open = new Map();
   for (let j = 0; j <= nz; j++) {
     const runs = new Set();
@@ -129,4 +183,7 @@ function flood(lines) {
   }
   return rects;
 }
+
+for (const city of process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(CITIES)) {
+  try { await build(city); } catch (e) { console.error(city, 'FAILED', e.message); }
 }

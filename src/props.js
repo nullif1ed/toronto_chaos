@@ -17,11 +17,8 @@ const KINDS = {
   ],
   lamp: [['metal', 0.22, 7, 0.22, 0, 3.5, 0, true], ['metal', 0.12, 0.12, 1.8, 0, 6.9, 0.9], ['glass', 0.45, 0.2, 0.6, 0, 6.75, 1.7]],
   bench: [['wood', 1.8, 0.1, 0.55, 0, 0.5, 0], ['wood', 1.8, 0.45, 0.08, 0, 0.9, -0.26], ['metal', 0.08, 0.5, 0.5, -0.8, 0.25, 0, true], ['metal', 0.08, 0.5, 0.5, 0.8, 0.25, 0, true]],
-  kiosk: [
-    ['wood', 0.14, 2.4, 0.14, -1.2, 1.2, -0.9, true], ['wood', 0.14, 2.4, 0.14, 1.2, 1.2, -0.9, true], ['wood', 0.14, 2.4, 0.14, -1.2, 1.2, 0.9, true], ['wood', 0.14, 2.4, 0.14, 1.2, 1.2, 0.9, true],
-    ['wood', 2.8, 0.18, 2.2, 0, 2.45, 0], ['wood', 2.4, 1, 0.08, 0, 0.5, 0.9], ['wood', 2.4, 2.2, 0.08, 0, 1.1, -0.9], ['wood', 0.08, 1, 1.7, -1.2, 0.5, 0], ['wood', 0.08, 1, 1.7, 1.2, 0.5, 0], ['glass', 2.3, 0.9, 0.05, 0, 1.75, 0.9],
-  ],
-  fence: [['wood', 0.15, 1.5, 0.15, -1.5, 0.75, 0, true], ['wood', 0.15, 1.5, 0.15, 1.5, 0.75, 0, true], ['wood', 3, 0.35, 0.06, 0, 0.45, 0], ['wood', 3, 0.35, 0.06, 0, 0.9, 0], ['wood', 3, 0.35, 0.06, 0, 1.35, 0]],
+  bin: [['metal', 0.6, 0.95, 0.6, 0, 0.48, 0, true]],
+  signal: [['metal', 0.2, 5.8, 0.2, 0, 2.9, 0, true], ['metal', 0.34, 1.25, 0.3, 0, 5.05, 0.18]],
 };
 
 export class Props {
@@ -44,45 +41,65 @@ export class Props {
     }
   }
   add(kind, x, z, yaw, world) {
-    if (world.buildingAt(x, z, 1) || world.isWater(x, z)) return;
     const item = { kind, x, z, parts: [] }, c = Math.cos(yaw), s = Math.sin(yaw);
+    if (world.buildingAt(x, z, 1) || world.isWater(x, z)) return null;
     for (const [mat, w, h, d, lx, ly, lz, support] of KINDS[kind]) {
       const p = { mat, w, h, d, x: x + lx * c + lz * s, y: ly, z: z - lx * s + lz * c, yaw, hp: MATERIALS[mat].hp, support, item, dead: false };
       item.parts.push(p); this.parts.push(p);
     }
     this.items.push(item);
     this.grid.insert(item, x - 2, z - 2, x + 2, z + 2);
+    return item;
+  }
+  // Objects come from OpenStreetMap. Anything that falls on a carriageway is
+  // moved to the curb, and dropped if there is no clear spot.
+  settle(kind, x, z, world, margin) {
+    const roads = world.roads, near = roads.nearest(x, z, 25);
+    let yaw = rand(0, 6.28);
+    if (near) {
+      let nx = x - near.x, nz = z - near.z, d = Math.hypot(nx, nz);
+      if (d < 0.3) { nx = -near.dz; nz = near.dx; d = 1; }
+      nx /= d; nz /= d;
+      if (near.dist < near.half + margin) { x = near.x + nx * (near.half + margin); z = near.z + nz * (near.half + margin); }
+      yaw = Math.atan2(-nx, -nz); // face the street
+    }
+    if (roads.onRoad(x, z, margin - 0.1)) return null;
+    if (this.grid.query(x - 1, z - 1, x + 1, z + 1).size && [...this.grid.query(x - 1, z - 1, x + 1, z + 1)].some(i => Math.hypot(i.x - x, i.z - z) < 1.4)) return null;
+    return this.add(kind, x, z, yaw, world);
   }
   place(world) {
-    const { roads, stops = [], parks } = world.data;
-    const streets = roads.filter(r => /primary|secondary|tertiary|residential|unclassified/.test(r.k));
-    // Put an object on the sidewalk beside the nearest point of a segment.
-    const beside = (kind, px, pz, a, b, side) => {
-      const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / len * side, nz = (b[0] - a[0]) / len * side;
-      this.add(kind, px + nx * 7.5, pz + nz * 7.5, Math.atan2(-nx, -nz), world);
-    };
-    for (const [x, z] of stops) {
-      let best = null, bd = 20;
-      for (const r of streets) for (let i = 1; i < r.p.length; i++) {
-        const a = r.p[i - 1], b = r.p[i], dx = b[0] - a[0], dz = b[1] - a[1];
-        const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz || 1)));
-        const px = a[0] + dx * t, pz = a[1] + dz * t, d = Math.hypot(x - px, z - pz);
-        if (d < bd) { bd = d; best = [px, pz, a, b, (x - px) * -dz + (z - pz) * dx >= 0 ? 1 : -1]; }
-      }
-      if (best) beside('shelter', ...best);
-    }
-    let run = 0, n = 0;
-    for (const r of streets) for (let i = 1; i < r.p.length; i++) {
-      const a = r.p[i - 1], b = r.p[i], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      for (run += len; run > 38 && n < 1100; run -= 38) {
-        const t = Math.max(0, 1 - (run - 38) / len), px = a[0] + (b[0] - a[0]) * t, pz = a[1] + (b[1] - a[1]) * t;
-        n++;
-        beside(n % 9 === 0 ? 'kiosk' : n % 7 === 0 ? 'fence' : n % 5 === 0 ? 'bench' : 'lamp', px, pz, a, b, n % 2 ? 1 : -1);
+    const d = world.data, roads = world.roads;
+    this.signalHeads = [];
+    for (const s of roads.signals) for (const main of [true, false]) {
+      // one head per phase, on the far corner
+      const dx = main ? s.ax : -s.az, dz = main ? s.az : s.ax;
+      const width = Math.max(...s.node.any.map(e => e.width)), w = width / 2 + 1.2;
+      for (const side of [1, -1]) {
+        const x = s.node.x + (dx * w - dz * w * side), z = s.node.z + (dz * w + dx * w * side);
+        if (roads.onRoad(x, z, 0.3)) continue;
+        const prop = this.add('signal', x, z, Math.atan2(-dx, -dz), world);
+        if (prop) { this.signalHeads.push({ signal: s, dx, dz, x, z, prop }); break; }
       }
     }
-    for (const p of parks.slice(0, 120)) if (p.length > 3) for (let i = 0; i < p.length && i < 12; i += 4) {
-      const [x, z] = p[i], cx = p.reduce((s, q) => s + q[0], 0) / p.length, cz = p.reduce((s, q) => s + q[1], 0) / p.length;
-      this.add('bench', x + (cx - x) * 0.15, z + (cz - z) * 0.15, Math.atan2(cx - x, cz - z), world);
+    for (const [x, z] of [...(d.stops || []), ...(d.shelters || [])]) this.settle('shelter', x, z, world, 1.9);
+    for (const [x, z] of d.lamps || []) this.settle('lamp', x, z, world, 0.7);
+    for (const [x, z] of d.benches || []) this.settle('bench', x, z, world, 1.2);
+    for (const [x, z] of d.bins || []) this.settle('bin', x, z, world, 0.7);
+    // major streets where lamps have not been mapped
+    let side = 1;
+    for (const r of d.roads) {
+      if (!/primary|secondary|tertiary/.test(r.k) || r.br) continue;
+      let run = 0;
+      for (let i = 1; i < r.p.length; i++) {
+        const a = r.p[i - 1], b = r.p[i], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        for (run += len; run > 34; run -= 34) {
+          const t = Math.max(0, 1 - (run - 34) / (len || 1)), px = a[0] + (b[0] - a[0]) * t, pz = a[1] + (b[1] - a[1]) * t;
+          side = -side;
+          const out = (r.w || 10) / 2 + 1, x = px - (b[1] - a[1]) / len * out * side, z = pz + (b[0] - a[0]) / len * out * side;
+          if ([...this.grid.query(x - 22, z - 22, x + 22, z + 22)].some(it => it.kind === 'lamp' && Math.hypot(it.x - x, it.z - z) < 22)) continue;
+          this.settle('lamp', x, z, world, 0.7);
+        }
+      }
     }
   }
   remove(p, vx = 0, vy = 0, vz = 0) {

@@ -6,6 +6,8 @@ from OpenStreetMap data.
 
 **Play:** https://nullif1ed.github.io/toronto_chaos/ (keyboard and mouse)
 
+Pick a spawn point at a landmark in each city from the menu.
+
 ## Graphics modes
 **Photorealistic** (default, sized for an Apple M5 MacBook Air or better) uses a captured
 sky for lighting, photo textures, ambient occlusion, bloom and 4K shadows.
@@ -26,6 +28,15 @@ Walls, windows and street objects have materials (`src/materials.js`).
 | 25/30 mm and heavier | yes | yes | yes | yes |
 
 A floor fails when it has lost over 55% of its wall sections, or over 30% concentrated on one side.
+
+## Vehicle damage
+Each vehicle has an armour class that a weapon must penetrate. Side and rear hits do
+more damage; running gear, turrets and helicopter tails can be knocked out separately,
+and parts break off. Cannon shells airburst next to helicopters.
+
+## Maps
+Buildings, streets, signals, trees and street furniture come from OpenStreetMap.
+Where a building has no height or floor count in the data, its height is estimated.
 
 ## Police and military
 Witnesses who see the chaos stop to phone 911. Once a call gets through, police
