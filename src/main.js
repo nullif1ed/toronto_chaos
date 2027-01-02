@@ -89,7 +89,8 @@ function usePhotoSky(assets) {
 
 let world, fx, peds, traffic, response, player, started = false, paused = true, shake = 0;
 const keys = {}, mouse = [false, false, false];
-const look = { yaw: 0, pitch: 0.18, first: false, dist: 1 };
+const look = { yaw: 0, pitch: 0.18, first: false, dist: 1, scope: false, zoom: 1 };
+const ZOOM = [3, 6, 12]; // gun sight magnifications
 const shells = [];
 
 // ---------- player ----------
@@ -120,7 +121,7 @@ class Player {
   drive(dt) {
     const s = this.spec, f = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
     const t = (keys.KeyA || keys.ArrowLeft ? 1 : 0) - (keys.KeyD || keys.ArrowRight ? 1 : 0);
-    const boost = keys.ShiftLeft && !this.flying ? 1.25 : 1;
+    const boost = keys.KeyX ? 1.25 : 1;
     const want = f > 0 ? s.speed * boost : f < 0 ? -s.speed * 0.4 : 0;
     const rate = keys.Space ? s.accel * 3 : f ? s.accel : s.accel * 0.7;
     this.speed += clamp((keys.Space ? 0 : want) - this.speed, -rate * dt, rate * dt);
@@ -166,7 +167,7 @@ class Player {
     const s = this.spec;
     const f = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
     const r = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
-    const up = (keys.Space ? 1 : 0) - (keys.ShiftLeft || keys.KeyC ? 1 : 0);
+    const up = (keys.Space ? 1 : 0) - (keys.KeyC ? 1 : 0);
     this.yaw += angleDiff(look.yaw, this.yaw) * Math.min(1, dt * s.turn * 2);
     const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
     const want = new V(sy * f - cy * r, 0, cy * f + sy * r).multiplyScalar(s.speed);
@@ -202,7 +203,7 @@ class Player {
     m.turret.rotation.y += clamp(angleDiff(yaw, m.turret.rotation.y), -slew * dt, slew * dt);
     m.gun.rotation.x += clamp(-clamp(pitch, this.flying ? -1.3 : -0.2, this.flying ? 0.4 : 1.1) - m.gun.rotation.x, -slew * dt, slew * dt);
     g.updateMatrixWorld(true);
-    const held = [mouse[0], mouse[2], keys.KeyF];
+    const held = [mouse[0], mouse[2] || keys.KeyE, keys.KeyF];
     this.guns.forEach((w, i) => {
       w.cool -= dt;
       if (w.ammo && w.left <= 0 && w.cool <= 0) w.left = w.ammo;
@@ -328,7 +329,12 @@ function updateCamera(dt) {
   if (!player.follow || player.follow.distanceTo(goal) > 25) player.follow = goal.clone();
   else player.follow.lerp(goal, 1 - Math.exp(-dt * 11));
   const focus = player.follow.clone();
-  if (look.first) {
+  if (look.scope) { // through the gunner's sight, mounted just above the gun
+    const m = player.model;
+    m.group.updateMatrixWorld(true);
+    m.gun.getWorldPosition(camera.position);
+    camera.position.y += heli ? -0.5 : 0.7;
+  } else if (look.first) {
     camera.position.copy(focus).addScaledVector(new V(dir.x, 0, dir.z).normalize(), heli ? 4 : 1.5);
     camera.position.y += heli ? -1.4 : 0.6;
   } else {
@@ -341,12 +347,15 @@ function updateCamera(dt) {
     camera.position.y = Math.max(1, camera.position.y + (heli ? 5 : 2));
   }
   shake *= Math.exp(-5 * dt);
-  camera.position.x += rand(-shake, shake); camera.position.y += rand(-shake, shake);
+  const jolt = look.scope ? shake * 0.15 : shake; // stabilised sight
+  camera.position.x += rand(-jolt, jolt); camera.position.y += rand(-jolt, jolt);
   camera.lookAt(camera.position.clone().add(dir));
-  camera.fov += ((keys.KeyZ ? 28 : 60) - camera.fov) * Math.min(1, dt * 10); camera.updateProjectionMatrix();
+  const scoped = Math.atan(Math.tan(Math.PI / 6) / ZOOM[look.zoom]) * 360 / Math.PI;
+  if (look.scope) camera.fov = scoped;
+  else camera.fov += ((keys.KeyZ ? 28 : 60) - Math.max(camera.fov, 28)) * Math.min(1, dt * 10) + Math.max(0, 28 - camera.fov); camera.updateProjectionMatrix();
   camera.updateMatrixWorld();
   // aim at whatever is under the crosshair, ignoring things behind the vehicle
-  const skip = look.first ? 0 : camera.position.distanceTo(focus);
+  const skip = look.first || look.scope ? 0 : camera.position.distanceTo(focus);
   const start = camera.position.clone().addScaledVector(dir, skip);
   const hit = trace(start, dir, 800, 0.6);
   player.aim.copy(hit ? hit.point : start.addScaledVector(dir, 800));
@@ -354,7 +363,10 @@ function updateCamera(dt) {
   sun.target.position.copy(player.pos); sun.target.position.y = 0;
   sun.position.copy(sun.target.position).addScaledVector(SUN, 400);
 }
-function model_visibility() { player.model.group.visible = !(look.first && player.flying); }
+function model_visibility() {
+  player.model.group.visible = !(look.scope || (look.first && player.flying));
+  $('scope').hidden = !look.scope; $('crosshair').style.display = look.scope ? 'none' : '';
+}
 
 // ---------- HUD ----------
 const map = $('map').getContext('2d');
@@ -398,6 +410,7 @@ function drawHud() {
     const state = w.ammo ? (w.left > 0 ? `${w.left}/${w.ammo}` : 'reloading') : ready ? 'ready' : 'loading';
     return `<div class="${ready ? '' : 'busy'}"><kbd>${['LMB', 'RMB', 'F'][i]}</kbd> ${w.name}<span>${state}</span></div>`;
   }).join('');
+  if (look.scope) $('range').textContent = `${ZOOM[look.zoom]}×  ·  ${player.aim.distanceTo(camera.position) < 790 ? Math.round(player.aim.distanceTo(camera.position)) + ' m' : '— m'}`;
   const m = player.model.muzzles[0].getWorldPosition(new V());
   const barrel = new V(0, 0, 1).applyQuaternion(player.model.gun.getWorldQuaternion(new THREE.Quaternion()));
   const at = m.addScaledVector(barrel, m.distanceTo(player.aim)).project(camera);
@@ -440,7 +453,7 @@ function deploy() {
   if (player && player.hp <= 0) { response.reset(); for (const s of shells) scene.remove(s.mesh); shells.length = 0; Object.assign(pos, safeSpot(pos.x + rand(-300, 300), pos.z + rand(-300, 300))); pos.y = 0; }
   player?.remove();
   player = new Player(spec, pos, yaw);
-  look.yaw = yaw; look.pitch = player.flying ? 0.3 : 0.12;
+  look.yaw = yaw; look.pitch = player.flying ? 0.3 : 0.12; look.scope = false;
   if (!started) { started = true; peds.start(pos.x, pos.z); traffic.start(pos.x, pos.z); }
   $('vname').textContent = spec.name;
   show(null); lock();
@@ -469,7 +482,8 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyH' && player) { if ($('help').hidden) { helpFrom = paused ? 'menu' : 'game'; show('help'); } else $('closeHelp').click(); }
   if ((e.code === 'Tab' || e.code === 'KeyM') && player) { if ($('menu').hidden) show('menu'); else { show(null); lock(); } }
   if (paused) return;
-  if (e.code === 'KeyV') look.first = !look.first;
+  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') { look.scope = !look.scope; hudTime = 0; }
+  if (e.code === 'KeyV') { look.first = !look.first; look.scope = false; }
   if (e.code === 'KeyR') { Object.assign(player.pos, safeSpot(player.pos.x, player.pos.z), {}); player.pos.y = player.flying ? 60 : 0; player.speed = 0; player.vel.set(0, 0, 0); }
 });
 addEventListener('keyup', e => keys[e.code] = false);
@@ -484,11 +498,17 @@ addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('mousemove', e => {
   // with pointer lock the mouse aims freely; without it, drag to aim
   if (paused || (document.pointerLockElement !== renderer.domElement && !e.buttons)) return;
-  const k = keys.KeyZ ? 0.0009 : 0.0023;
+  const k = look.scope ? 0.0023 / ZOOM[look.zoom] : keys.KeyZ ? 0.0009 : 0.0023;
   look.yaw -= e.movementX * k;
   look.pitch = clamp(look.pitch + e.movementY * k, -0.9, 1.35);
 });
-addEventListener('wheel', e => { look.dist = clamp(look.dist * (e.deltaY > 0 ? 1.1 : 0.9), 0.5, 2.5); }, { passive: true });
+let wheel = 0;
+addEventListener('wheel', e => {
+  if (!look.scope) { look.dist = clamp(look.dist * (e.deltaY > 0 ? 1.1 : 0.9), 0.5, 2.5); return; }
+  // trackpads send many small steps, so add them up before changing magnification
+  wheel += e.deltaY;
+  if (Math.abs(wheel) > 60) { look.zoom = clamp(look.zoom - Math.sign(wheel), 0, ZOOM.length - 1); wheel = 0; }
+}, { passive: true });
 document.addEventListener('pointerlockchange', () => {
   if (!document.pointerLockElement && !paused) { helpFrom = 'game'; show('help'); } // Esc pauses
 });

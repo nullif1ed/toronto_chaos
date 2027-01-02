@@ -38,3 +38,6 @@ h3 { margin-top: 12px; font-size: 13px; color: #9fb0bf; text-transform: uppercas
 #toast { position: absolute; top: 40px; left: 50%; transform: translateX(-50%); font-size: 13px; opacity: 0; transition: opacity .4s; white-space: nowrap; }
 #hurt { position: absolute; inset: 0; box-shadow: inset 0 0 120px 40px #c00; opacity: 0; }
 #hint { opacity: .5; }
+#scope { position: absolute; inset: 0; background: radial-gradient(circle at center, transparent 0 47vmin, #000000d0 48vmin, #000 56vmin); }
+#scope svg { position: absolute; left: 50%; top: 50%; width: 94vmin; height: 94vmin; transform: translate(-50%, -50%); stroke: #0c0f0c; stroke-width: .35; fill: #0c0f0c; filter: drop-shadow(0 0 1px #cfe8cfaa); }
+#range { position: absolute; left: 50%; top: calc(50% + 34vmin); transform: translateX(-50%); font: 13px ui-monospace, monospace; color: #bfe3bf; white-space: pre; }

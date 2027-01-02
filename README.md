@@ -12,8 +12,9 @@ sky for lighting, photo textures, ambient occlusion, bloom and 4K shadows.
 **Standard** is lighter. Switch in the menu, or add `?gfx=standard` to the address.
 
 ## Controls
-`WASD` move · mouse aim · left/right click and `F` fire · `Z` zoom · `V` gunner view ·
-`R` unstick · `Tab` vehicles · `H`/`Esc` controls. Helicopters: `Space` up, `Shift`/`C` down.
+`WASD` move · mouse aim · left click, right click/`E` and `F` fire · `Shift` gun sight
+(scroll to change magnification) · `Z` zoom · `V` gunner view · `X` boost ·
+`R` unstick · `Tab` vehicles · `H`/`Esc` controls. Helicopters: `Space` up, `C` down.
 
 ## Destruction
 Walls, windows and street objects have materials (`src/materials.js`).

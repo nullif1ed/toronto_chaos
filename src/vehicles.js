@@ -11,6 +11,7 @@ export const WEAPONS = {
   grenade40: { name: '40 mm grenade launcher', reload: 0.35, shell: 110, drop: 9, radius: 3.5, pen: 2, dmg: 10, power: 2, flash: 1, sound: 'thump', spread: 0.012 },
   hmg: { name: '.50 cal M2 heavy MG', reload: 0.12, radius: 0.9, pen: 2, dmg: 2.5, power: 1, car: 9, flash: 1.3, sound: 'hmg', spread: 0.006 },
   mg: { name: '7.62 mm machine gun', reload: 0.075, radius: 0.6, pen: 1, dmg: 1, power: 1, car: 4, flash: 0.9, sound: 'mg', spread: 0.009 },
+  coax: { name: '7.62 mm coaxial MG', reload: 0.075, radius: 0.6, pen: 1, dmg: 1, power: 1, car: 4, flash: 0.9, sound: 'mg', spread: 0.004 },
   minigun: { name: '7.62 mm M134 minigun', reload: 0.025, radius: 0.8, pen: 1, dmg: 1, power: 1, car: 3, flash: 1, sound: 'mini', spread: 0.015 },
   rockets: { name: '70 mm Hydra rockets', reload: 0.16, ammo: 14, refill: 5, shell: 190, radius: 6, pen: 4, dmg: 30, power: 8, flash: 1.5, sound: 'rocket', spread: 0.015, trail: true },
   missile: { name: 'Hellfire missile', reload: 2.5, shell: 160, radius: 11, pen: 5, dmg: 110, power: 20, flash: 2, sound: 'rocket', trail: true, guided: true },
@@ -19,9 +20,9 @@ export const WEAPONS = {
 
 // guns are [left mouse, right mouse, F]
 export const VEHICLES = [
-  { id: 'leopard', hp: 1400, resist: 0.05, name: 'Leopard 2A6M', nation: 'Canadian Army', type: 'Main battle tank', kind: 'tank', speed: 16, accel: 7, turn: 1.1, mass: 62, guns: ['cannon120', 'mg', 'hmg'], color: 0x4d5538, barrel: 6.4 },
-  { id: 'abrams', hp: 1500, resist: 0.05, name: 'M1A2 Abrams', nation: 'US Army', type: 'Main battle tank', kind: 'tank', speed: 18, accel: 8, turn: 1.15, mass: 66, guns: ['cannon120', 'mg', 'hmg'], color: 0xa89467, barrel: 5.4 },
-  { id: 'lav6', hp: 800, resist: 0.3, name: 'LAV 6.0', nation: 'Canadian Army', type: '8×8 APC', kind: 'wheeled', axles: 4, speed: 26, accel: 11, turn: 1.25, mass: 28, guns: ['autocannon25', 'mg', 'tow'], color: 0x47503a, barrel: 3.6 },
+  { id: 'leopard', hp: 1400, resist: 0.05, name: 'Leopard 2A6M', nation: 'Canadian Army', type: 'Main battle tank', kind: 'tank', speed: 16, accel: 7, turn: 1.1, mass: 62, guns: ['cannon120', 'coax', 'hmg'], color: 0x4d5538, barrel: 6.4 },
+  { id: 'abrams', hp: 1500, resist: 0.05, name: 'M1A2 Abrams', nation: 'US Army', type: 'Main battle tank', kind: 'tank', speed: 18, accel: 8, turn: 1.15, mass: 66, guns: ['cannon120', 'coax', 'hmg'], color: 0xa89467, barrel: 5.4 },
+  { id: 'lav6', hp: 800, resist: 0.3, name: 'LAV 6.0', nation: 'Canadian Army', type: '8×8 APC', kind: 'wheeled', axles: 4, speed: 26, accel: 11, turn: 1.25, mass: 28, guns: ['autocannon25', 'coax', 'tow'], color: 0x47503a, barrel: 3.6 },
   { id: 'stryker', hp: 700, resist: 0.35, name: 'M1126 Stryker', nation: 'US Army', type: '8×8 APC', kind: 'wheeled', axles: 4, speed: 27, accel: 12, turn: 1.3, mass: 19, guns: ['hmg', 'grenade40', 'tow'], color: 0x6b6a4a, barrel: 1.8, rws: true },
   { id: 'tapv', hp: 600, resist: 0.4, name: 'TAPV', nation: 'Canadian Army', type: 'Armoured patrol vehicle (MRAP)', kind: 'wheeled', axles: 2, speed: 29, accel: 13, turn: 1.4, mass: 18, guns: ['grenade40', 'mg', 'hmg'], color: 0x525a41, barrel: 1.4, rws: true },
   { id: 'matv', hp: 600, resist: 0.4, name: 'Oshkosh M-ATV', nation: 'US Army', type: 'MRAP', kind: 'wheeled', axles: 2, speed: 30, accel: 14, turn: 1.45, mass: 15, guns: ['hmg', 'mg', 'grenade40'], color: 0xb39f74, barrel: 1.6, rws: true },
@@ -76,7 +77,8 @@ export function buildModel(v) {
     box(gun, 0.8, 0.6, 0.9, paint, 0, 0, 0.2);
     cyl(gun, 0.14, v.barrel, paint, 0, 0, v.barrel / 2 + 0.4, Math.PI / 2);
     cyl(gun, 0.22, 0.9, dark, 0, 0, v.barrel * 0.62, Math.PI / 2);
-    model.muzzles = [muzzle(gun, 0, 0, v.barrel + 0.6), muzzle(gun, 0.5, 0.05, 1), muzzle(turret, -0.65, 1.45, 0.7)];
+    cyl(gun, 0.055, 1.5, black, 0.55, 0.05, 1.15, Math.PI / 2);
+    model.muzzles = [muzzle(gun, 0, 0, v.barrel + 0.6), muzzle(gun, 0.55, 0.05, 1.95), muzzle(turret, -0.65, 1.45, 0.7)];
   } else if (v.kind === 'wheeled') {
     const lav = v.axles === 4, r = lav ? 0.62 : v.small ? 0.6 : 0.72;
     if (lav) {
