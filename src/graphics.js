@@ -17,7 +17,7 @@ export function rememberGraphics() { try { localStorage.setItem('gfx', GFX); } c
 
 export async function loadAssets() {
   const loader = new THREE.TextureLoader(), assets = {};
-  await Promise.all(['asphalt', 'pavement', 'brick', 'concrete', 'wood', 'grass'].map(async name => {
+  await Promise.all(['asphalt', 'sidewalk', 'plaza', 'pavement', 'grass', 'brick', 'brick2', 'stone', 'concrete', 'wood', 'gravel'].map(async name => {
     const [color, normal] = await Promise.all(['color', 'normal'].map(kind => loader.loadAsync(`assets/${name}_${kind}.jpg`)));
     color.colorSpace = THREE.SRGBColorSpace;
     for (const t of [color, normal]) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 16; }

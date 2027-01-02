@@ -313,7 +313,7 @@ function wreckPlayer() {
   fx.explosion(player.pos.x, player.pos.y + 2, player.pos.z, 8); fx.fireAt(player.pos.x, player.pos.y + 1, player.pos.z);
   wreckage.destroy(player.model);
   sound('boom', 0);
-  $('deadStats').textContent = `${world.levelled} buildings levelled · ${response.killed} response vehicles destroyed`;
+  $('deadStats').textContent = `Destruction score ${score.toLocaleString('en-CA')} · ${world.levelled} buildings levelled · ${response.killed} response vehicles destroyed`;
   setTimeout(() => show('dead'), 900);
 }
 
@@ -335,8 +335,20 @@ function hitscan(w, from, dir) {
   }
 }
 
+// ---------- destruction score ----------
+// Points for property wrecked. Casualties don't count, nor does damage done by enemy fire.
+const worth = () => world.panelsBroken * 50 + world.windows * 5 + world.levelled * 5000 + world.rubble * 20 + world.props.broken * 25
+  + (world.bridges.broken || 0) * 400 + traffic.wrecked * 500 + response.killed * 2000;
+let score = 0, counted = 0;
+function tallyScore(mine = true) {
+  const now = worth();
+  if (mine && now > counted) score += now - counted;
+  counted = now;
+}
+
 function explode(p, w, hostile = false, direct = null, dir = null) {
   const { radius } = w;
+  if (hostile) tallyScore(); // bank the player's damage before theirs is done
   if (!hostile) {
     if (direct) response.hurt(direct.unit, w, direct.zone, dir, 1, p);
     response.blast(p, w, direct?.unit);
@@ -351,6 +363,7 @@ function explode(p, w, hostile = false, direct = null, dir = null) {
   sound('boom', d);
   shake = Math.max(shake, clamp(radius / 8 * (1 - d / 180), 0, 0.8));
   if (p.y < 2 && radius > 5) fx.fireAt(p.x, 0.5, p.z, 10);
+  if (hostile) tallyScore(false);
 }
 
 // Returns how far along this step an enemy shell meets the player, or null.
@@ -370,6 +383,11 @@ function updateShells(dt) {
     if (w.guided && !s.hostile) { // steer toward the crosshair
       const want = player.aim.clone().sub(s.pos);
       if (want.length() > 6) s.vel.lerp(want.setLength(w.shell), Math.min(1, dt * 3.5)).setLength(w.shell);
+    }
+    // wire-guided missiles follow only while their gunner stays on the sight
+    if (w.homing && s.hostile && w.operator.state === 'shoot') {
+      const want = player.center().sub(s.pos);
+      if (want.length() > 10) s.vel.lerp(want.setLength(w.shell), Math.min(1, dt * w.homing)).setLength(w.shell);
     }
     if (w.drop) s.vel.y -= w.drop * dt;
     const step = s.vel.length() * dt, dir = s.vel.clone().normalize();
@@ -527,7 +545,8 @@ function drawHud() {
   map.translate(player.pos.x, player.pos.z); map.rotate(-player.yaw);
   map.fillStyle = '#fff'; map.beginPath(); map.moveTo(0, 16); map.lineTo(9, -10); map.lineTo(-9, -10); map.fill();
   map.restore();
-  $('stats').textContent = `Buildings levelled ${world.levelled} · Wall sections destroyed ${world.panelsBroken} · Cars wrecked ${traffic.wrecked} · People knocked down ${peds.hit}`;
+  $('score').textContent = score.toLocaleString('en-CA');
+  $('stats').textContent = `Destruction score ${score.toLocaleString('en-CA')} · Buildings levelled ${world.levelled} · Wall sections destroyed ${world.panelsBroken} · Cars wrecked ${traffic.wrecked} · People knocked down ${peds.hit}`;
   const frac = clamp(player.hp / player.spec.hp, 0, 1);
   $('hp').style.width = `${frac * 100}%`; $('hp').style.background = frac > 0.5 ? '#d8d8d2' : frac > 0.25 ? '#d6a35c' : '#c8463c';
   $('wanted').textContent = response.level ? `Response level ${response.level} of 5` : '';
@@ -710,6 +729,7 @@ function step(dt) {
   const total = world.panelsBroken + world.levelled * 40 + traffic.wrecked * 8 + peds.hit * 6;
   if (total > tally) response.crime(total - tally);
   tally = total;
+  tallyScore();
   for (const m of [fx.smoke, fx.fire]) m.mat.uniforms.scale.value = renderer.domElement.height / 2 / Math.tan(camera.fov * Math.PI / 360);
   if ((hudTime -= dt) <= 0) { hudTime = 0.07; drawHud(); }
 }

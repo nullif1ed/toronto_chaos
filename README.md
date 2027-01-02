@@ -54,14 +54,23 @@ around or abandon the car and run.
 Streets, signals, trees, street furniture and water come from OpenStreetMap. Buildings
 combine OpenStreetMap outlines and parts with Overture Maps footprints, city building
 datasets (Toronto, New York, Chicago) and LiDAR roof heights (Natural Resources Canada
-HRDEM, USGS 3D Elevation Program). Facades are procedural: shapes and heights follow the
+HRDEM, USGS 3D Elevation Program). Facades are generic: shapes and heights follow the
 real buildings, but windows and materials are approximations. Buildings newer than the
 surveys, or missing from every source, have estimated heights or are absent.
+
+## Destruction score
+The counter at the top left adds up property you wreck: windows, wall sections, whole buildings
+(bigger ones are worth more), street furniture, bridge spans, cars and response vehicles.
+Casualties don't score, and neither does damage done by enemy explosions. It resets when
+the city is rebuilt or the page reloads.
 
 ## Police and military
 Witnesses who see the chaos stop to phone 911. Once a call gets through, police
 arrive, then tactical units, then the army with armoured vehicles, tanks and
 helicopters as the damage grows. Their weapons damage your vehicle; you can destroy theirs.
+Army helicopters are unarmed transports: they land on a clear junction or street nearby,
+drop their troops and leave. Some of those troops carry wire-guided anti-tank missiles;
+take cover or shoot the gunner while he is aiming or steering the missile.
 
 ## Run locally
 No build step: `python3 -m http.server` and open http://localhost:8000.

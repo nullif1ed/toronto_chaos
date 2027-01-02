@@ -287,9 +287,13 @@ export class Cockpit {
       this.sway.y + Math.sin(t * (heli ? 97 : 61)) * buzz + bumps + rand(-shake, shake) * 0.06,
       this.sway.z - this.kick * 0.05);
     this.kick *= Math.exp(-7 * dt);
+    // aiming high, the head tips back with the sights so the roof never hides the target
+    const elevation = Math.asin(clamp(new V(0, 0, -1).applyQuaternion(camera.quaternion).y, -1, 1));
+    const tilt = Math.max(0, elevation - (heli ? 0.3 : 0.08));
+    root.rotation.x = -tilt;
     // what moves inside
     if (moving.breech) moving.breech.position.z = 0.72 - this.kick * 0.28;
-    if (moving.gun) { moving.gun.rotation.x = player.model.gun.rotation.x; moving.gun.position.z = 1.45 - this.kick * 0.3; }
+    if (moving.gun) { moving.gun.rotation.x = player.model.gun.rotation.x + tilt; moving.gun.position.z = 1.45 - this.kick * 0.3; }
     if (moving.wheel) moving.wheel.rotation.z = -player.steer * 5;
     if (moving.grip) moving.grip.rotation.set(state.throttle * 0.08, 0, -state.turn * 0.15);
     if (moving.stick) moving.stick.rotation.set(state.throttle * 0.16, 0, -state.turn * 0.16);

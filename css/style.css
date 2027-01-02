@@ -34,6 +34,8 @@ h3 { margin-top: 12px; font-size: 13px; color: #9fb0bf; text-transform: uppercas
 #cities, .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .city { background: #222a33; border: 2px solid transparent; border-radius: 6px; padding: 6px 14px; } .city.on { border-color: #ff6a3d; }
 #health { height: 3px; background: #0006; margin: 4px 0; } #hp { height: 100%; margin-left: auto; }
+#score-box { position: absolute; top: 12px; left: 18px; font-size: 10px; letter-spacing: 1.5px; opacity: .85; }
+#score-box b { display: block; font: 600 20px ui-monospace, monospace; letter-spacing: 0; font-variant-numeric: tabular-nums; }
 #wanted { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); font-size: 12px; letter-spacing: 1px; opacity: .85; white-space: nowrap; }
 #toast { position: absolute; top: 40px; left: 50%; transform: translateX(-50%); font-size: 13px; opacity: 0; transition: opacity .4s; white-space: nowrap; }
 #hurt { position: absolute; inset: 0; box-shadow: inset 0 0 120px 40px #c00; opacity: 0; }
