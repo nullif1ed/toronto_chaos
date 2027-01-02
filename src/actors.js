@@ -53,6 +53,14 @@ export class Pedestrians {
     const shirt = pick(SHIRT), pants = pick(PANTS), skin = pick(SKIN);
     this.paint(p, [skin, shirt, shirt, shirt, pants, pants]);
   }
+  // A driver leaving their car on foot
+  bailOut(x, z, fromX, fromZ) {
+    const p = this.list.find(q => q.state === 'off') || this.list.find(q => q.state === 'walk' && Math.hypot(q.pos.x - x, q.pos.z - z) > 150);
+    if (!p) return;
+    this.spawn(p, x, z, 0);
+    p.pos.set(x, 0, z); p.state = 'flee'; p.speed = rand(4.5, 6.5); p.panic = rand(10, 18); p.fx = fromX; p.fz = fromZ; p.weave = rand(-0.4, 0.4);
+    p.yaw = Math.atan2(x - fromX, z - fromZ);
+  }
   target(p) {
     const e = p.edge, o = e.side * p.side + p.lateral;
     return { x: e.a.x + (e.b.x - e.a.x) * p.t - e.dz * o, z: e.a.z + (e.b.z - e.a.z) * p.t + e.dx * o };
