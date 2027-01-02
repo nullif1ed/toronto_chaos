@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Toronto Chaos</title>
+<title>City Chaos</title>
 <link rel="stylesheet" href="css/style.css">
 <link rel="icon" href="data:,">
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js", "three/addons/": "./vendor/addons/" } }</script>
 </head>
 <body>
 <canvas id="game"></canvas>
@@ -13,8 +14,10 @@
 
 <div id="menu" class="screen" hidden>
   <div class="panel">
-    <h1>TORONTO <em>CHAOS</em></h1>
+    <h1>CITY <em>CHAOS</em></h1>
     <p>Pick a city and a vehicle, then deploy. Needs a keyboard and mouse.</p>
+    <h3>Graphics</h3>
+    <div id="modes" class="choices"><button class="city" data-id="photo">Photorealistic</button><button class="city" data-id="standard">Standard (faster)</button></div>
     <h3>City</h3>
     <div id="cities"></div>
     <h3>Vehicle</h3>
@@ -23,7 +26,7 @@
       <button id="deploy" class="big" disabled>Deploy</button>
       <button id="openHelp" class="big alt">Controls</button>
     </div>
-    <p class="credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL). <span id="trafficCredit"></span> Fictional game; not affiliated with any armed force.</p>
+    <p class="credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL). Textures and sky from <a href="https://polyhaven.com" target="_blank" rel="noopener">Poly Haven</a> (CC0). <span id="trafficCredit"></span> Fictional game; not affiliated with any armed force.</p>
   </div>
 </div>
 

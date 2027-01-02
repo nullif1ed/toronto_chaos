@@ -1,4 +1,5 @@
 import * as THREE from '../vendor/three.module.min.js';
+import { PHOTO } from './graphics.js';
 import { rand, pick, clamp, angleDiff } from './util.js';
 
 const V = THREE.Vector3;
@@ -248,7 +249,7 @@ const WHEELBASE = 2.9, MAX_CURVE = 1 / 4.8; // turning circle of a family car
 export class Traffic {
   constructor(scene, world, roads, fx, count = 130) {
     this.world = world; this.roads = roads; this.fx = fx; this.wrecked = 0;
-    const paint = new THREE.MeshStandardMaterial({ roughness: 0.28, metalness: 0.45 });
+    const paint = PHOTO ? new THREE.MeshPhysicalMaterial({ roughness: 0.42, metalness: 0.55, clearcoat: 1, clearcoatRoughness: 0.08 }) : new THREE.MeshStandardMaterial({ roughness: 0.28, metalness: 0.45 });
     // local +Z is forward
     this.body = instanced(scene, merge([
       profile([[-2.3, 0.45], [-2.32, 0.95], [-1.7, 1.05], [0.95, 1.04], [2.1, 0.86], [2.32, 0.65], [2.28, 0.4], [1.9, 0.36], [-1.9, 0.36]], 1.9),

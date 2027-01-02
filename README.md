@@ -1,10 +1,15 @@
-# Toronto Chaos
+# City Chaos
 
 A browser game: drive military vehicles or fly helicopters around a destructible
 downtown Toronto, Vancouver, Montréal, Ottawa, New York or Chicago, all built
 from OpenStreetMap data.
 
 **Play:** https://nullif1ed.github.io/toronto_chaos/ (keyboard and mouse)
+
+## Graphics modes
+**Photorealistic** (default, sized for an Apple M5 MacBook Air or better) uses a captured
+sky for lighting, photo textures, ambient occlusion, bloom and 4K shadows.
+**Standard** is lighter. Switch in the menu, or add `?gfx=standard` to the address.
 
 ## Controls
 `WASD` move · mouse aim · left/right click and `F` fire · `Z` zoom · `V` gunner view ·
@@ -36,5 +41,6 @@ Ottawa and Vancouver are estimated from road type. Refresh counts with
 Refresh the maps with `node tools/fetch-osm.mjs` (or name cities: `node tools/fetch-osm.mjs ottawa`).
 
 ## Credits
+Textures and sky: [Poly Haven](https://polyhaven.com), CC0.
 Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL.
 [three.js](https://threejs.org) (MIT, see `vendor/THREE-LICENSE`).
