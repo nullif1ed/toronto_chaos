@@ -10,14 +10,37 @@ const WOOD_SIDING = 4;
 
 // Facade atlas: five styles across (glass, brick, stone, plain, wood siding),
 // intact on the top row and shot-out on the bottom row.
-function facadeAtlas() {
-  const c = document.createElement('canvas'); c.width = 256 * STYLES; c.height = 512;
+function facadeAtlas(assets) {
+  const T = assets ? 512 : 256; // pixels per tile; everything below draws in 256 units
+  const c = document.createElement('canvas'); c.width = T * STYLES; c.height = T * 2;
   const g = c.getContext('2d');
+  // photo mode also gets a normal map: wall texture plus recessed windows
+  const nm = document.createElement('canvas'); nm.width = assets ? c.width : 2; nm.height = assets ? c.height : 2;
+  const n = nm.getContext('2d'); n.fillStyle = 'rgb(128,128,255)'; n.fillRect(0, 0, nm.width, nm.height);
   // second map: green = roughness, blue = metalness, so only glass reflects sharply
   const rm = document.createElement('canvas'); rm.width = c.width; rm.height = c.height;
   const s = rm.getContext('2d'); s.fillStyle = 'rgb(0,235,0)'; s.fillRect(0, 0, rm.width, rm.height);
+  g.scale(T / 256, T / 256);
+  // sides of the window opening, as surface directions
+  const reveal = (x, y, w, h) => {
+    if (!assets) return;
+    n.setTransform(g.getTransform());
+    n.fillStyle = 'rgb(128,128,255)'; n.fillRect(x, y, w, h);
+    n.fillStyle = 'rgb(218,128,200)'; n.fillRect(x - 5, y, 5, h);
+    n.fillStyle = 'rgb(38,128,200)'; n.fillRect(x + w, y, 5, h);
+    n.fillStyle = 'rgb(128,38,200)'; n.fillRect(x, y - 5, w, 5);
+    n.fillStyle = 'rgb(128,218,200)'; n.fillRect(x, y + h, w, 6);
+  };
+  // wall finish: a photograph in photo mode, flat colour otherwise
+  const wall = (x, name, flat) => {
+    const a = assets?.[name];
+    if (!a) { g.fillStyle = flat; g.fillRect(x, 0, 256, 256); return; }
+    g.drawImage(a.color.image, x, 0, 256, 256);
+    n.setTransform(g.getTransform()); n.drawImage(a.normal.image, x, 0, 256, 256);
+  };
   const noise = (x0, y0, n, a) => { for (let i = 0; i < n; i++) { const v = Math.random() < 0.5 ? 0 : 255; g.fillStyle = `rgba(${v},${v},${v},${a})`; g.fillRect(x0 + rand(0, 254), y0 + rand(0, 254), 2, 2); } };
   const pane = (x, y, w, h, broken) => {
+    reveal(x, y, w, h);
     if (!broken) {
       const gr = g.createLinearGradient(x, y, x + w, y + h);
       gr.addColorStop(0, '#8fb0c4'); gr.addColorStop(0.45, '#3d5568'); gr.addColorStop(1, '#22313e');
@@ -42,13 +65,15 @@ function facadeAtlas() {
     g.fillStyle = '#c9d2d8'; g.fillRect(0, 0, 256, 256);
     for (let i = 0; i < 3; i++) pane(i * 85 + 4, 6, 80, 196, broken);
     g.fillStyle = '#5b6a74'; g.fillRect(0, 206, 256, 50);
-    g.fillStyle = '#b4684b'; g.fillRect(256, 0, 256, 256);
-    g.fillStyle = 'rgba(60,30,20,.35)';
-    for (let y = 0; y < 256; y += 16) { g.fillRect(256, y, 256, 2); for (let x = (y / 16) % 2 * 16; x < 256; x += 32) g.fillRect(256 + x, y, 2, 16); }
-    g.fillStyle = '#d8cfbd'; g.fillRect(512, 0, 256, 256);
-    g.fillStyle = '#b9b9b6'; g.fillRect(768, 0, 256, 256);
-    g.fillStyle = '#b58a5c'; g.fillRect(1024, 0, 256, 256);
-    g.fillStyle = 'rgba(70,40,15,.45)'; for (let y = 0; y < 256; y += 22) g.fillRect(1024, y, 256, 3);
+    wall(256, 'brick', '#b4684b');
+    if (!assets) {
+      g.fillStyle = 'rgba(60,30,20,.35)';
+      for (let y = 0; y < 256; y += 16) { g.fillRect(256, y, 256, 2); for (let x = (y / 16) % 2 * 16; x < 256; x += 32) g.fillRect(256 + x, y, 2, 16); }
+    }
+    wall(512, 'concrete', '#d8cfbd');
+    wall(768, 'concrete', '#b9b9b6');
+    wall(1024, 'wood', '#b58a5c');
+    if (!assets) { g.fillStyle = 'rgba(70,40,15,.45)'; for (let y = 0; y < 256; y += 22) g.fillRect(1024, y, 256, 3); }
     for (const x0 of [256, 512, 1024]) for (const dx of [24, 150]) {
       g.fillStyle = '#eee9df'; g.fillRect(x0 + dx - 6, 44, 94, 156);
       pane(x0 + dx, 50, 82, 144, broken);
@@ -67,8 +92,10 @@ function facadeAtlas() {
     g.fillStyle = gr; g.fillRect(256, y0, 256 * 4, 256);
   }
   const map = new THREE.CanvasTexture(c), orm = new THREE.CanvasTexture(rm);
-  map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = orm.anisotropy = 8;
-  return { map, orm };
+  map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = orm.anisotropy = assets ? 16 : 8;
+  const normal = assets ? new THREE.CanvasTexture(nm) : null;
+  if (normal) normal.anisotropy = 16;
+  return { map, orm, normal };
 }
 // Tiling surface detail for streets and ground, drawn once
 function surface(base, grain, draw, metres) {
@@ -91,13 +118,30 @@ function classify(src, h, footprint) {
   return { mat: style === 0 || h > 60 ? 'steel' : style === 1 ? 'brick' : 'concrete', style };
 }
 
+// Small waves, as a tiling normal map built from a few sine trains
+function rippleTexture() {
+  const N = 256, c = document.createElement('canvas'); c.width = c.height = N;
+  const g = c.getContext('2d'), img = g.createImageData(N, N);
+  const waves = [[3, 1], [1, 4], [5, -3], [-7, 2], [8, 9], [-11, 6]];
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    let dx = 0, dy = 0;
+    for (const [a, b] of waves) { const k = Math.cos((a * x + b * y) / N * Math.PI * 2) / Math.hypot(a, b); dx += a * k; dy += b * k; }
+    img.data.set([128 + dx * 16, 128 + dy * 16, 255, 255], (y * N + x) * 4);
+  }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.setScalar(1 / 22);
+  return t;
+}
+
 export class World {
-  constructor(scene, data, fx) {
-    this.scene = scene; this.fx = fx; this.data = data;
+  constructor(scene, data, fx, assets = null) {
+    this.scene = scene; this.fx = fx; this.data = data; this.assets = assets;
     this.grid = new Grid(25);
     this.buildings = []; this.collapsing = []; this.levelled = 0; this.panelsBroken = 0;
-    const atlas = facadeAtlas();
+    const atlas = facadeAtlas(this.assets);
     this.mat = new THREE.MeshStandardMaterial({ map: atlas.map, roughnessMap: atlas.orm, metalnessMap: atlas.orm, roughness: 1, metalness: 1, vertexColors: true, side: THREE.DoubleSide });
+    if (atlas.normal) this.mat.normalMap = atlas.normal;
     // Back faces are the inside of a gutted building, so draw them dim.
     this.mat.onBeforeCompile = s => {
       s.fragmentShader = s.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n if(!gl_FrontFacing) gl_FragColor.rgb *= 0.35;');
@@ -191,16 +235,26 @@ export class World {
   buildGround() {
     const d = this.data;
     const slabs = g => { g.strokeStyle = 'rgba(40,36,32,.35)'; g.lineWidth = 3; for (let i = 0; i <= 512; i += 128) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 512); g.moveTo(0, i); g.lineTo(512, i); g.stroke(); } };
-    const asphalt = { map: surface('#46484a', 0.22, null, 14), roughness: 0.88 };
-    const walk = { map: surface('#a5a29b', 0.14, slabs, 6) };
-    const pavement = surface('#827f79', 0.18, slabs, 12);
+    const A = this.assets;
+    const photo = (name, metres, extra) => {
+      const map = A[name].color.clone(), normalMap = A[name].normal.clone();
+      for (const t of [map, normalMap]) { t.repeat.setScalar(1 / metres); t.needsUpdate = true; }
+      return { map, normalMap, ...extra };
+    };
+    const asphalt = A ? photo('asphalt', 7, { roughness: 0.82, color: 0xffffff }) : { map: surface('#46484a', 0.22, null, 14), roughness: 0.88 };
+    const walk = A ? photo('pavement', 4, { roughness: 0.9 }) : { map: surface('#a5a29b', 0.14, slabs, 6) };
+    const grass = A ? photo('grass', 5, { roughness: 1 }) : { map: surface('#56682f', 0.3, null, 9), roughness: 1 };
+    const pavement = A ? photo('pavement', 7, { roughness: 0.95, color: 0xe0dcd4 }) : { map: surface('#827f79', 0.18, slabs, 12), roughness: 0.96 };
+    const water = { color: 0x1d3c4e, roughness: 0.08, metalness: 0.75 };
+    if (A) this.ripples = water.normalMap = rippleTexture();
     const plane = new THREE.PlaneGeometry(5000, 5000);
-    pavement.repeat.set(5000 / 12, 5000 / 12);
-    const ground = new THREE.Mesh(plane, new THREE.MeshStandardMaterial({ map: pavement, roughness: 0.96 }));
+    // the plane's own coordinates run 0..1, so convert the per-metre repeat
+    for (const t of [pavement.map, pavement.normalMap]) t?.repeat.multiplyScalar(5000);
+    const ground = new THREE.Mesh(plane, new THREE.MeshStandardMaterial(pavement));
     ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; this.scene.add(ground);
     this.water = d.water;
-    this.flat(d.parks, { map: surface('#56682f', 0.3, null, 9), roughness: 1 }, 0.02, 1);
-    this.flat(this.water, { color: 0x1d3c4e, roughness: 0.08, metalness: 0.75 }, 0.04, 2);
+    this.flat(d.parks, grass, 0.02, 1);
+    this.flat(this.water, water, 0.04, 2);
     const foot = r => /footway|pedestrian/.test(r.k);
     const width = r => /motorway|trunk/.test(r.k) ? 13 : /primary|secondary/.test(r.k) ? 12 : /tertiary/.test(r.k) ? 10 : r.k === 'service' ? 5 : 8;
     const streets = d.roads.filter(r => !foot(r)), through = streets.filter(r => r.k !== 'service');
@@ -623,6 +677,7 @@ export class World {
   }
 
   update(dt) {
+    if (this.ripples) { this.ripples.offset.x += dt * 0.012; this.ripples.offset.y += dt * 0.007; }
     for (const c of this.collapsing) {
       c.v += 9 * dt; c.sunk += c.v * dt;
       c.mesh.position.y -= c.v * dt;

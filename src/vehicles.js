@@ -1,4 +1,6 @@
 import * as THREE from '../vendor/three.module.min.js';
+import { RoundedBoxGeometry } from '../vendor/addons/geometries/RoundedBoxGeometry.js';
+import { PHOTO } from './graphics.js';
 
 // reload in seconds, spread in radians, blast radius. pen and dmg act on the
 // materials in materials.js; power is used against response vehicle armour.
@@ -37,7 +39,8 @@ export function buildModel(v) {
     const mesh = new THREE.Mesh(geo, m); mesh.position.set(x, y, z); mesh.rotation.set(rx, ry, rz);
     mesh.castShadow = mesh.receiveShadow = true; parent.add(mesh); return mesh;
   };
-  const box = (parent, w, h, d, m, x, y, z, rx, ry, rz) => add(parent, new THREE.BoxGeometry(w, h, d), m, x, y, z, rx, ry, rz);
+  // rounded edges catch highlights the way real armour plate does
+  const box = (parent, w, h, d, m, x, y, z, rx, ry, rz) => add(parent, PHOTO ? new RoundedBoxGeometry(w, h, d, 2, Math.min(w, h, d) * 0.18) : new THREE.BoxGeometry(w, h, d), m, x, y, z, rx, ry, rz);
   const cyl = (parent, r, h, m, x, y, z, rx, ry, rz, r2 = r) => add(parent, new THREE.CylinderGeometry(r, r2, h, 14), m, x, y, z, rx, ry, rz);
   // Side profile [z, y] extruded across the width
   const hull = (parent, pts, width, m, y = 0) => {

@@ -31,7 +31,7 @@ kbd { background: #2e3843; border: 1px solid #55626f; border-radius: 4px; paddin
 #weapons kbd { background: transparent; border-color: #fff5; font-size: 10px; }
 #hint { position: absolute; top: 10px; right: 14px; font-size: 12px; }
 h3 { margin-top: 12px; font-size: 13px; color: #9fb0bf; text-transform: uppercase; }
-#cities { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+#cities, .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .city { background: #222a33; border: 2px solid transparent; border-radius: 6px; padding: 6px 14px; } .city.on { border-color: #ff6a3d; }
 #health { height: 3px; background: #0006; margin: 4px 0; } #hp { height: 100%; margin-left: auto; }
 #wanted { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); font-size: 12px; letter-spacing: 1px; opacity: .85; white-space: nowrap; }

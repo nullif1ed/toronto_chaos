@@ -7,6 +7,7 @@ import { VEHICLES, WEAPONS, buildModel } from './vehicles.js';
 import { Response } from './response.js';
 import { initAudio, sound, setEngine } from './audio.js';
 import { rand, clamp, angleDiff } from './util.js';
+import { GFX, PHOTO, loadAssets, createPipeline, rememberGraphics } from './graphics.js';
 
 const V = THREE.Vector3;
 const $ = id => document.getElementById(id);
@@ -24,13 +25,14 @@ const city = CITIES[cityId];
 const BOUNDS = { x: 830, z: 900 };
 
 const renderer = new THREE.WebGLRenderer({ canvas: $('game'), antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.setPixelRatio(Math.min(devicePixelRatio, PHOTO ? 1.5 : 1.25));
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0xb4bfca, 0.00125);
 const camera = new THREE.PerspectiveCamera(60, 1, 0.5, 4000);
-const SUN = new V(180, 240, 150).normalize();
+const SUN = new V(180, 240, 150).normalize(); // replaced by the captured sun in photo mode
+let pipeline = null;
 const skyMaterial = new THREE.ShaderMaterial({
   side: THREE.BackSide, depthWrite: false, fog: false, uniforms: { sun: { value: SUN } },
   vertexShader: 'varying vec3 p; void main(){ p=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
@@ -58,17 +60,32 @@ const skyScene = new THREE.Scene(); skyScene.add(new THREE.Mesh(new THREE.Sphere
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(skyScene, 0, 1, 1000).texture;
 scene.environmentIntensity = 0.9;
-scene.add(new THREE.HemisphereLight(0xc4d6f2, 0x6e6458, 1.1));
+const fill = new THREE.HemisphereLight(0xc4d6f2, 0x6e6458, 1.1);
+scene.add(fill);
 const sun = new THREE.DirectionalLight(0xffe6c4, 3.4);
-sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.6;
-Object.assign(sun.shadow.camera, { left: -160, right: 160, top: 160, bottom: -160, near: 10, far: 900 });
+sun.castShadow = true; sun.shadow.mapSize.setScalar(PHOTO ? 4096 : 2048); sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.6;
+const reach = PHOTO ? 130 : 160;
+Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 10, far: 900 });
 scene.add(sun, sun.target);
 
 function resize() {
   renderer.setSize(innerWidth, innerHeight, false);
   camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  pipeline?.resize();
 }
 addEventListener('resize', resize); resize();
+function usePhotoSky(assets) {
+  sky.visible = false;
+  scene.background = assets.sky; scene.environment = assets.sky;
+  scene.environmentIntensity = 1.5; scene.backgroundIntensity = 0.85;
+  SUN.copy(assets.sun);
+  fill.intensity = 0.9; sun.intensity = 3.6; sun.color.set(0xfff0dc);
+  scene.fog.color.set(0xaab8c8); scene.fog.density = 0.0009;
+  renderer.toneMappingExposure = 1.15;
+  window.sunDirection = SUN;
+  pipeline = createPipeline(renderer, scene, camera);
+  pipeline.resize();
+}
 
 let world, fx, peds, traffic, response, player, started = false, paused = true, shake = 0;
 const keys = {}, mouse = [false, false, false];
@@ -393,7 +410,11 @@ function drawHud() {
 let selected = VEHICLES.some(v => v.id === params.get('v')) ? params.get('v') : 'leopard';
 function buildMenu() {
   $('cities').innerHTML = Object.entries(CITIES).map(([id, c]) => `<button class="city${id === cityId ? ' on' : ''}" data-id="${id}">${c.name}</button>`).join('');
-  for (const el of $('cities').children) el.onclick = () => { if (el.dataset.id !== cityId) location.search = `?city=${el.dataset.id}&v=${selected}`; };
+  for (const el of $('cities').children) el.onclick = () => { if (el.dataset.id !== cityId) location.search = `?city=${el.dataset.id}&v=${selected}&gfx=${GFX}`; };
+  for (const el of $('modes').children) {
+    el.classList.toggle('on', el.dataset.id === GFX);
+    el.onclick = () => { if (el.dataset.id !== GFX) location.search = `?city=${cityId}&v=${selected}&gfx=${el.dataset.id}`; };
+  }
   $('vehicles').innerHTML = VEHICLES.map(v => `<button class="card" data-id="${v.id}"><b>${v.name}</b><i>${v.nation} · ${v.type}</i><small>${v.guns.map(g => WEAPONS[g].name).join('<br>')}</small></button>`).join('');
   for (const el of $('vehicles').children) {
     el.onclick = () => { selected = el.dataset.id; markSelected(); };
@@ -480,7 +501,9 @@ function adapt(seconds) {
   if (slow < 4) return;
   slow = 0;
   const ratio = renderer.getPixelRatio();
-  if (ratio > 0.75) { renderer.setPixelRatio(Math.max(0.75, ratio - 0.3)); resize(); }
+  if (ratio > 1) { renderer.setPixelRatio(Math.max(1, ratio - 0.25)); resize(); }
+  else if (pipeline?.reduce()) return;
+  else if (ratio > 0.75) { renderer.setPixelRatio(0.75); resize(); }
   else sun.castShadow = false;
 }
 function frame(now) {
@@ -491,7 +514,7 @@ function frame(now) {
     const a = now * 0.00004;
     camera.position.set(Math.sin(a) * 650 - 150, 330, Math.cos(a) * 650 + 150); camera.lookAt(-150, 60, 150);
   }
-  renderer.render(scene, camera);
+  pipeline ? pipeline.render(now / 1000) : renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }
 function step(dt) {
@@ -516,9 +539,15 @@ async function load() {
   const res = await fetch(`data/${cityId}.json`);
   if (!res.ok) throw new Error(`map data: HTTP ${res.status}`);
   const data = await res.json();
+  let assets = null;
+  if (PHOTO) {
+    $('loading').textContent = 'Loading photorealistic textures and sky…';
+    try { assets = await loadAssets(); usePhotoSky(assets); } catch (e) { console.warn('Photorealistic assets unavailable, using standard graphics', e); }
+  }
+  rememberGraphics();
   [BOUNDS.x, BOUNDS.z] = data.half;
   fx = new Effects(scene);
-  world = new World(scene, data, fx);
+  world = new World(scene, data, fx, assets);
   const roads = world.roads = new Roads(data);
   peds = new Pedestrians(scene, world, roads, fx);
   traffic = new Traffic(scene, world, roads, fx);
