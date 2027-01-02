@@ -3,16 +3,17 @@ import { rand, pick, clamp, inPoly, signedArea, closest, Grid } from './util.js'
 import { MATERIALS } from './materials.js';
 import { Props } from './props.js';
 import { roadWidth, isElevated } from './roads.js';
+import { landmark } from './landmarks.js';
 
 // Inside a footprint, not counting courtyards
 const contains = (b, x, z) => inPoly(x, z, b.p) && !b.holes?.some(h => inPoly(x, z, h));
 
 const PANEL_W = 5, FLOOR_H = 4, CHUNK = 220;
 // Each wall bay is a structural support whose strength depends on its material.
-const SECTORS = 12, SECTOR_HP = 60, STYLES = 5;
-const WOOD_SIDING = 4;
+const SECTORS = 12, SECTOR_HP = 60, STYLES = 7;
+const WOOD_SIDING = 4, CLASSICAL = 6;
 
-// Facade atlas: five styles across (glass, brick, stone, plain, wood siding),
+// Facade atlas: seven styles across (glass, brick, stone, plain, wood siding, ribbon windows, classical),
 // intact on the top row and shot-out on the bottom row.
 function facadeAtlas(assets) {
   const T = assets ? 512 : 256; // pixels per tile; everything below draws in 256 units
@@ -83,6 +84,30 @@ function facadeAtlas(assets) {
       pane(x0 + dx, 50, 82, 144, broken);
       g.fillStyle = '#eee9df'; g.fillRect(x0 + dx + 39, 50, 4, 144); g.fillRect(x0 + dx, 108, 82, 4);
     }
+    // continuous bands of glass between concrete spandrels
+    wall(1280, 'concrete', '#cfc9bd');
+    for (let i = 0; i < 4; i++) pane(1280 + i * 64 + 2, 62, 60, 132, broken);
+    g.fillStyle = 'rgba(0,0,0,.22)'; g.fillRect(1280, 196, 256, 7);
+    noise(1280, 0, 1500, 0.07);
+    // cut limestone with pilasters, tall arched windows and a cornice
+    const X = 1536;
+    g.fillStyle = '#e6ded0'; g.fillRect(X, 0, 256, 256);
+    g.fillStyle = 'rgba(90,78,60,.22)';
+    for (let y = 0; y < 256; y += 32) { g.fillRect(X, y, 256, 2); for (let x = (y / 32) % 2 * 32; x < 256; x += 64) g.fillRect(X + x, y, 2, 32); }
+    for (const x of [0, 118, 236]) { // pilasters
+      g.fillStyle = '#f1ebdf'; g.fillRect(X + x, 24, 20, 232); g.fillRect(X + x - (x ? 4 : 0), 24, x && x < 236 ? 28 : 24, 12);
+      g.fillStyle = 'rgba(70,60,45,.3)'; g.fillRect(X + x + 6, 40, 3, 212); g.fillRect(X + x + 13, 40, 3, 212);
+    }
+    for (const dx of [40, 156]) {
+      g.fillStyle = '#cfc4ae'; g.beginPath(); g.arc(X + dx + 30, 92, 40, Math.PI, 0); g.fill(); g.fillRect(X + dx - 10, 90, 80, 132);
+      pane(X + dx, 92, 60, 124, broken);
+      g.save(); g.beginPath(); g.arc(X + dx + 30, 92, 30, Math.PI, 0); g.clip(); pane(X + dx, 62, 60, 30, broken); g.restore();
+      g.fillStyle = '#d9d0bd'; g.fillRect(X + dx + 28, 66, 4, 150); g.fillRect(X + dx, 92, 60, 4); g.fillRect(X + dx, 154, 60, 4);
+      g.fillStyle = '#f1ebdf'; g.fillRect(X + dx - 12, 216, 84, 10); g.fillRect(X + dx + 22, 44, 16, 20); // sill and keystone
+    }
+    g.fillStyle = '#f4efe4'; g.fillRect(X, 0, 256, 18); g.fillStyle = 'rgba(50,42,30,.45)'; g.fillRect(X, 18, 256, 8);
+    for (let x = 4; x < 256; x += 22) g.fillRect(X + x, 14, 10, 8);
+    noise(X, 0, 2600, 0.07);
     if (broken) for (const x0 of [256, 512, 1024]) for (let i = 0; i < 40; i++) {
       g.fillStyle = 'rgba(25,18,14,.75)'; g.beginPath(); g.arc(x0 + rand(8, 248), rand(8, 248), rand(2, 7), 0, 7); g.fill();
     }
@@ -93,7 +118,7 @@ function facadeAtlas(assets) {
   for (const y0 of [0, 256]) {
     const gr = g.createLinearGradient(0, y0, 0, y0 + 256);
     gr.addColorStop(0, 'rgba(0,0,0,.18)'); gr.addColorStop(0.15, 'rgba(0,0,0,0)'); gr.addColorStop(0.75, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(30,24,18,.28)');
-    g.fillStyle = gr; g.fillRect(256, y0, 256 * 4, 256);
+    g.fillStyle = gr; g.fillRect(256, y0, 256 * 6, 256);
   }
   const map = new THREE.CanvasTexture(c), orm = new THREE.CanvasTexture(rm);
   map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = orm.anisotropy = assets ? 16 : 8;
@@ -114,12 +139,25 @@ function surface(base, grain, draw, metres) {
 }
 const uvRange = style => [(style + 0.012) / STYLES, (style + 0.988) / STYLES];
 
+// Repeatable choices, so the tiers of one building match
+const seeded = n => () => (n = (n * 16807 + 11) % 2147483647) / 2147483647;
+const cssColor = v => { const t = v?.toLowerCase(); return t && (/^#([0-9a-f]{3}){1,2}$/.test(t) || Object.hasOwn(THREE.Color.NAMES, t)) ? new THREE.Color().setStyle(t) : null; };
+
+// Facade and structure from whatever is known: landmark list, map tags, then height and use.
 // Small houses are timber, towers are steel framed, the rest brick or concrete.
-function classify(src, h, footprint) {
-  if (/wood|timber/.test(src.m) || (h < 13 && (/^(house|detached|semidetached_house|shed|garage|garages|cabin|hut|kiosk|roof)$/.test(src.t) || (footprint < 140 && Math.random() < 0.6)))) return { mat: 'wood', style: WOOD_SIDING };
-  const glassy = h > 45 || /office|commercial|hotel/.test(src.t);
-  const style = /brick/.test(src.m) ? 1 : /glass/.test(src.m) || (glassy && Math.random() < 0.75) ? 0 : h < 16 && Math.random() < 0.6 ? 1 : 2;
-  return { mat: style === 0 || h > 60 ? 'steel' : style === 1 ? 'brick' : 'concrete', style };
+function classify(src, h, footprint, chance) {
+  const known = landmark(src.n), m = src.m || '';
+  if (!known && (/wood|timber/.test(m) || (h < 13 && (/^(house|detached|semidetached_house|shed|garage|garages|cabin|hut|kiosk)$/.test(src.t) || (footprint < 140 && chance() < 0.6)))))
+    return { mat: 'wood', style: WOOD_SIDING };
+  const heritage = /church|cathedral|chapel|townhall|government|museum|train_station|synagogue/.test(src.t);
+  const style = known ? known.style
+    : /brick/.test(m) ? 1 : /glass|metal|steel/.test(m) ? 0 : /stone|marble|granite|masonry/.test(m) ? 2 : /concrete/.test(m) ? (h > 30 ? 5 : 3)
+    : heritage ? 2
+    : h > 45 || /office|commercial|hotel/.test(src.t) ? (chance() < 0.62 ? 0 : chance() < 0.6 ? 5 : 2)
+    : h < 16 && chance() < 0.6 ? 1 : 2;
+  // named masonry and civic buildings get the classical stone front
+  if (style === 2 && (known || heritage || /stone|marble|granite|masonry/.test(m))) return { mat: h > 60 ? 'steel' : 'concrete', style: CLASSICAL, known };
+  return { mat: style === 0 || h > 60 ? 'steel' : style === 1 ? 'brick' : 'concrete', style, known };
 }
 
 // Small waves, as a tiling normal map built from a few sine trains
@@ -142,7 +180,7 @@ export class World {
   constructor(scene, data, fx, assets, roads) {
     this.scene = scene; this.fx = fx; this.data = data; this.assets = assets; this.roads = roads;
     this.grid = new Grid(25);
-    this.buildings = []; this.collapsing = []; this.levelled = 0; this.panelsBroken = 0;
+    this.buildings = []; this.collapsing = []; this.slabsFalling = []; this.levelled = 0; this.panelsBroken = 0;
     const atlas = facadeAtlas(this.assets);
     this.mat = new THREE.MeshStandardMaterial({ map: atlas.map, roughnessMap: atlas.orm, metalnessMap: atlas.orm, roughness: 1, metalness: 1, vertexColors: true, side: THREE.DoubleSide });
     if (atlas.normal) this.mat.normalMap = atlas.normal;
@@ -153,6 +191,7 @@ export class World {
     this.buildGround();
     this.buildBuildings();
     this.buildTower();
+    this.buildColumns();
     this.buildTrees();
     this.props = new Props(scene, this, fx);
   }
@@ -319,7 +358,14 @@ export class World {
       if (signedArea(p) < 0) p = [...p].reverse();
       const cx = p.reduce((s, q) => s + q[0], 0) / p.length, cz = p.reduce((s, q) => s + q[1], 0) / p.length;
       const base = Math.min(src.b || 0, src.h - 1), h = src.h;
-      const floors = Math.max(1, Math.round((h - base) / FLOOR_H)), fh = (h - base) / floors;
+      // pitched and domed roofs sit on top of the walls
+      let rise = 0;
+      if (src.r && !src.holes) {
+        const wide = Math.min(Math.max(...p.map(q => q[0])) - Math.min(...p.map(q => q[0])), Math.max(...p.map(q => q[1])) - Math.min(...p.map(q => q[1])));
+        rise = Math.min(src.rh ?? (src.r === 'dome' ? wide * 0.3 : Math.min(4, wide * 0.25)), (h - base) * 0.6);
+      }
+      const wallTop = h - rise;
+      const floors = Math.max(1, Math.round((wallTop - base) / FLOOR_H)), fh = (wallTop - base) / floors;
       const edges = []; let segs = 0;
       const holes = (src.holes || []).map(h => signedArea(h) > 0 ? [...h].reverse() : h);
       for (const ring of [p, ...holes]) for (let i = 0; i < ring.length; i++) {
@@ -329,10 +375,16 @@ export class World {
         edges.push({ a, b, n, first: segs, nx: (b[1] - a[1]) / len, nz: -(b[0] - a[0]) / len, len });
         segs += n;
       }
-      const { mat, style } = classify(src, h, Math.abs(signedArea(p)));
-      const tint = new THREE.Color(pick(style === WOOD_SIDING ? [0xffffff, 0xd8e4d0, 0xcfd8e6, 0xf0d0b0] : style === 0 ? [0xffffff, 0xbcd8e8, 0x9fc4b8, 0x8c98a8, 0xd8c7a0]
-        : style === 1 ? [0xffffff, 0xd9a08a, 0xc9b49a] : [0xffffff, 0xe6ded0, 0xc4c4c4, 0xd6c3a5]));
-      const b = { p, holes, cx, cz, h, base, floors, fh, edges, segs, style, mat, tint, name: src.n, dead: false,
+      const chance = seeded(src.g ? src.g * 7919 : Math.abs(Math.round(cx * 131 + cz * 17)) + 1);
+      chance(); chance();
+      const { mat, style, known } = classify(src, src.gh || h, Math.abs(signedArea(p)), chance);
+      const tones = style === WOOD_SIDING ? [0xffffff, 0xd8e4d0, 0xcfd8e6, 0xf0d0b0] : style === 0 ? [0xffffff, 0xbcd8e8, 0x9fc4b8, 0x8c98a8, 0xd8c7a0]
+        : style === 1 ? [0xffffff, 0xd9a08a, 0xc9b49a] : [0xffffff, 0xe6ded0, 0xc4c4c4, 0xd6c3a5];
+      const mapped = cssColor(src.c);
+      // textures carry their own colour, so a mapped colour is softened toward white
+      const tint = known ? new THREE.Color(known.color) : mapped ? mapped.lerp(new THREE.Color(0xffffff), 0.25) : new THREE.Color(tones[Math.floor(chance() * tones.length)]);
+      const roofTint = cssColor(src.rc) || (known?.roof ? new THREE.Color(known.roof) : null);
+      const b = { p, holes, cx, cz, h: wallTop, rise, roof: src.r, roofTint, base, floors, fh, edges, segs, style, mat, tint, name: src.n, dead: false,
         hp: new Float32Array(segs * floors).fill(MATERIALS[mat].hp), glazed: new Uint8Array(segs * floors).fill(1), alive: new Array(floors).fill(segs),
         x0: Math.min(...p.map(q => q[0])), x1: Math.max(...p.map(q => q[0])),
         z0: Math.min(...p.map(q => q[1])), z1: Math.max(...p.map(q => q[1])) };
@@ -370,7 +422,7 @@ export class World {
       const contour = b.p.map(q => new THREE.Vector2(q[0], q[1])), inner = b.holes.map(h => h.map(q => new THREE.Vector2(q[0], q[1])));
       const tris = THREE.ShapeUtils.triangulateShape(contour, inner);
       const ring = [contour, ...inner].flat().map(v => [v.x, v.y]);
-      const roofCol = new THREE.Color(pick([0x777a7d, 0x9a9690, 0x5f6266, 0x8a7f72]));
+      const roofCol = b.roofTint || new THREE.Color(pick(b.rise ? [0x4c4f54, 0x5d4a40, 0x6b6e72] : [0x777a7d, 0x9a9690, 0x5f6266, 0x8a7f72]));
       const slabCol = new THREE.Color(0x8c867c);
       b.slabs = [];
       for (let f = 0; f < b.floors; f++) {
@@ -380,7 +432,9 @@ export class World {
           const cr = (ring[j][0] - ring[i][0]) * (ring[k][1] - ring[i][1]) - (ring[j][1] - ring[i][1]) * (ring[k][0] - ring[i][0]);
           idx.push(n + i, n + (cr < 0 ? j : k), n + (cr < 0 ? k : j));
         }
-        b.slabs.push({ start: n, count: ring.length, tris, gone: false });
+        const slab = { start: n, count: ring.length, tris, gone: false };
+        if (f === b.floors - 1 && b.rise) this.pitchedRoof(b, slab, vert, idx, () => pos.length / 3, roofCol);
+        b.slabs.push(slab);
       }
       b.vertEnd = pos.length / 3;
     }
@@ -395,6 +449,38 @@ export class World {
     mesh.castShadow = mesh.receiveShadow = true;
     this.scene.add(mesh);
     for (const b of list) b.geo = g;
+  }
+
+  // Roof faces are stored with the top floor slab, so they fall and vanish with it.
+  pitchedRoof(b, slab, vert, idx, count, color) {
+    const p = b.p, n = p.length, y = b.h, top = b.h + b.rise, faces = [];
+    const at = (q, h) => [q[0], h, q[1]];
+    if (b.roof === 'dome' || b.roof === 'onion') {
+      const RINGS = 5;
+      const ring = k => { const t = k / RINGS * Math.PI / 2, s = Math.cos(t); return p.map(q => [b.cx + (q[0] - b.cx) * s, y + Math.sin(t) * b.rise, b.cz + (q[1] - b.cz) * s]); };
+      for (let k = 0; k < RINGS; k++) {
+        const lo = ring(k), hi = ring(k + 1);
+        for (let i = 0; i < n; i++) { const j = (i + 1) % n; faces.push(k === RINGS - 1 ? [lo[i], lo[j], [b.cx, top, b.cz]] : [lo[i], lo[j], hi[j], hi[i]]); }
+      }
+    } else if (/gabled|hipped|half-hipped|mansard|gambrel|round|saltbox/.test(b.roof)) {
+      // a ridge along the longest wall
+      let long = [1, 0], best = 0;
+      p.forEach((q, i) => { const r = p[(i + 1) % n], d = Math.hypot(r[0] - q[0], r[1] - q[1]); if (d > best) { best = d; long = [(r[0] - q[0]) / d, (r[1] - q[1]) / d]; } });
+      const along = p.map(q => (q[0] - b.cx) * long[0] + (q[1] - b.cz) * long[1]), across = p.map(q => Math.abs((q[0] - b.cx) * long[1] - (q[1] - b.cz) * long[0]));
+      const half = Math.max(...along.map(Math.abs)), reach = Math.max(0, half - (b.roof === 'gabled' ? 0 : Math.max(...across)));
+      const ridge = p.map((q, i) => { const t = clamp(along[i], -reach, reach); return [b.cx + long[0] * t, top, b.cz + long[1] * t]; });
+      for (let i = 0; i < n; i++) { const j = (i + 1) % n; faces.push([at(p[i], y), at(p[j], y), ridge[j], ridge[i]]); }
+    } else for (let i = 0; i < n; i++) faces.push([at(p[i], y), at(p[(i + 1) % n], y), [b.cx, top, b.cz]]);
+    for (const f of faces) {
+      const u = new THREE.Vector3(...f[1]).sub(new THREE.Vector3(...f[0])), v = new THREE.Vector3(...f[f.length - 1]).sub(new THREE.Vector3(...f[0]));
+      const m = u.cross(v).normalize();
+      if (m.y < 0) { m.negate(); f.reverse(); } // faces must wind upward
+      const first = count();
+      for (const [x, h, z] of f) vert(x, h, z, m.x, m.y, m.z, 3.5 / STYLES, 0.75, color);
+      const rel = first - slab.start;
+      for (let k = 1; k < f.length - 1; k++) { idx.push(first, first + k, first + k + 1); slab.tris.push([rel, rel + k, rel + k + 1]); }
+      slab.count += f.length;
+    }
   }
 
   addDome(b) {
@@ -425,6 +511,29 @@ export class World {
     cyl(5, 6, 85, 361, concrete, 8); cyl(9, 8, 10, 443, dark); cyl(1.2, 3, 60, 453, concrete, 8); cyl(0.4, 1, 40, 513, red, 6);
     this.scene.add(g);
     this.tower = { g, x, z, r: 14, sectors: new Array(SECTORS).fill(SECTOR_HP), falling: 0, dead: false };
+  }
+
+  // Colonnades: free-standing stone columns
+  buildColumns() {
+    const list = this.data.columns || [];
+    if (!list.length) return;
+    const mesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.85, 1, 1, 16).translate(0, 0.5, 0), new THREE.MeshStandardMaterial({ color: 0xcbc0a6, roughness: 0.85 }), list.length);
+    const o = new THREE.Object3D();
+    list.forEach(([x, z, r, h, base], i) => { o.position.set(x, base, z); o.scale.set(r, h - base, r); o.updateMatrix(); mesh.setMatrixAt(i, o.matrix); });
+    mesh.castShadow = mesh.receiveShadow = true;
+    this.scene.add(mesh);
+    this.columns = { list: list.map(([x, z, r, h, base]) => ({ x, z, r, h, base, dead: false })), mesh };
+  }
+  damageColumns({ x, y, z }, { radius, pen }) {
+    const c = this.columns;
+    if (!c || pen < 3) return;
+    c.list.forEach((p, i) => {
+      if (p.dead || Math.hypot(p.x - x, p.z - z) > radius * 0.7 + p.r || y > p.h + radius) return;
+      p.dead = true;
+      c.mesh.setMatrixAt(i, new THREE.Matrix4().makeScale(0, 0, 0)); c.mesh.instanceMatrix.needsUpdate = true;
+      for (let k = 0; k < 9; k++) this.fx.rubble.add(p.x + rand(-1, 1), rand(p.base, p.h), p.z + rand(-1, 1), p.r * rand(0.6, 1.6), rand(0.4, 1.4), p.r * rand(0.6, 1.6), 0xb9ae95, rand(-5, 5), rand(-1, 4), rand(-5, 5));
+      this.fx.dust(p.x, p.h / 2, p.z, 3, 3);
+    });
   }
 
   buildTrees() {
@@ -544,16 +653,61 @@ export class World {
     const i = f * b.segs + e.first + s;
     if (!b.hp[i]) return;
     b.hp[i] = 0; b.alive[f]--; this.panelsBroken++;
+    // solid walls come away as slabs; curtain walls burst into glass
+    if (debris && b.style !== 0) this.dropSlab(b, e, b.wallStart + i * 4, from);
     this.zero(b.geo, b.wallStart + i * 4, 4);
     const t = (s + 0.5) / e.n, x = e.a[0] + (e.b[0] - e.a[0]) * t, z = e.a[1] + (e.b[1] - e.a[1]) * t, y = b.base + (f + 0.5) * b.fh;
     this.shatter(b, f, e, s);
     const color = MATERIALS[b.mat].debris;
+    if (debris && b.style === 0) for (let k = 0; k < 9; k++) this.fx.debris.add(x + rand(-2, 2), y + rand(-1.8, 1.8), z + rand(-2, 2), rand(0.15, 0.7), 0.04, rand(0.15, 0.7), MATERIALS.glass.debris, e.nx * rand(0, 6) + rand(-2, 2), rand(-1, 3), e.nz * rand(0, 6) + rand(-2, 2));
     let dx = e.nx, dz = e.nz;
     if (from) { const l = Math.hypot(x - from.x, z - from.z) || 1; dx = (dx + (x - from.x) / l) / 2; dz = (dz + (z - from.z) / l) / 2; }
-    for (let k = 0; k < 3 * debris; k++)
+    for (let k = 0; k < 4 * debris; k++)
       this.fx.debris.add(x + rand(-2, 2), y + rand(-1.5, 1.5), z + rand(-2, 2), rand(0.4, 1.8), rand(0.15, 0.5), rand(0.4, 1.5),
         k || b.mat === 'wood' ? color : 0x77736c, dx * rand(0, 7) + rand(-3, 3), rand(-2, 5), dz * rand(0, 7) + rand(-3, 3));
     if (Math.random() < 0.25) this.fx.dust(x, y, z, 3, 1);
+  }
+
+  // A whole wall section tipping out of the facade
+  dropSlab(b, e, start, from) {
+    if (this.slabsFalling.length >= 45) return;
+    const src = b.geo.attributes, corners = [0, 1, 2, 3].map(k => new THREE.Vector3().fromBufferAttribute(src.position, start + k));
+    const centre = corners.reduce((a, c) => a.addScaledVector(c, 0.25), new THREE.Vector3());
+    const pos = [], nrm = [], uv = [], col = [], idx = [];
+    for (const [depth, flip] of [[0, 1], [-0.28, -1]]) {
+      const n = pos.length / 3;
+      corners.forEach((c, k) => {
+        pos.push(c.x - centre.x + e.nx * depth, c.y - centre.y, c.z - centre.z + e.nz * depth);
+        nrm.push(e.nx * flip, 0, e.nz * flip); uv.push(src.uv.getX(start + k), src.uv.getY(start + k));
+        col.push(src.color.getX(start + k), src.color.getY(start + k), src.color.getZ(start + k));
+      });
+      idx.push(n, n + 2, n + 1, n, n + 3, n + 2);
+    }
+    for (let k = 0; k < 4; k++) { const j = (k + 1) % 4; idx.push(k, j, j + 4, k, j + 4, k + 4); } // broken edges
+    const g = new THREE.BufferGeometry();
+    for (const [name, arr, size] of [['position', pos, 3], ['normal', nrm, 3], ['uv', uv, 2], ['color', col, 3]]) g.setAttribute(name, new THREE.Float32BufferAttribute(arr, size));
+    g.setIndex(idx);
+    const mesh = new THREE.Mesh(g, this.mat); mesh.position.copy(centre); mesh.castShadow = true;
+    this.scene.add(mesh);
+    let dx = e.nx, dz = e.nz;
+    if (from) { const l = Math.hypot(centre.x - from.x, centre.z - from.z) || 1; dx = (dx + (centre.x - from.x) / l) / 2; dz = (dz + (centre.z - from.z) / l) / 2; }
+    this.slabsFalling.push({ mesh, mat: b.mat, v: new THREE.Vector3(dx * rand(1, 5), rand(-1, 2), dz * rand(1, 5)),
+      axis: new THREE.Vector3(e.nz, 0, -e.nx).normalize(), turn: rand(1.2, 3.5), twist: rand(-1.5, 1.5), half: b.fh / 2 });
+  }
+  updateSlabs(dt) {
+    for (const p of this.slabsFalling) {
+      p.v.y -= 16 * dt;
+      p.mesh.position.addScaledVector(p.v, dt);
+      p.mesh.rotateOnWorldAxis(p.axis, p.turn * dt); p.mesh.rotation.y += p.twist * dt * 0.3;
+      const { x, y, z } = p.mesh.position;
+      if (y > p.half * 0.6) continue;
+      // it smashes where it lands
+      p.done = true; this.scene.remove(p.mesh); p.mesh.geometry.dispose();
+      const color = MATERIALS[p.mat].debris;
+      for (let k = 0; k < 7; k++) this.fx.rubble.add(x + rand(-2, 2), rand(0.2, 1.2), z + rand(-2, 2), rand(0.4, 1.5), rand(0.15, 0.6), rand(0.4, 1.4), color, p.v.x * rand(0, 1) + rand(-4, 4), rand(1, 6), p.v.z * rand(0, 1) + rand(-4, 4));
+      this.fx.dust(x, 0.8, z, 3, 2);
+    }
+    this.slabsFalling = this.slabsFalling.filter(p => !p.done);
   }
 
   // Knock the windows out of one wall section, leaving its structure standing.
@@ -561,6 +715,7 @@ export class World {
     const i = f * b.segs + e.first + s;
     if (!b.glazed[i]) return;
     b.glazed[i] = 0;
+    this.onGlass?.(e.a[0], e.a[1]);
     const uv = b.geo.attributes.uv, start = b.wallStart + i * 4;
     for (let k = 0; k < 4; k++) uv.setY(start + k, uv.getY(start + k) - 0.5);
     uv.addUpdateRange(start * 2, 8); uv.needsUpdate = true;
@@ -621,6 +776,7 @@ export class World {
       }
     }
     this.damageTower(point, w);
+    this.damageColumns(point, w);
     this.props.damage(point, w);
     const tr = this.trees; let changed = false;
     if (radius > 2.5 && y < 10) tr.spots.forEach((t, i) => {
@@ -681,32 +837,21 @@ export class World {
     // crushes everything underneath and the whole building comes down.
     const partial = f > 0 && b.floors - f < Math.max(3, b.floors * 0.25);
     if (!partial) { f = 0; b.dead = true; this.levelled++; }
-    const src = b.geo.attributes, pos = [], nrm = [], uv = [], col = [], idx = [];
     const cut = b.base + f * b.fh;
-    const take = i => { pos.push(src.position.getX(i) - b.cx, src.position.getY(i) - cut, src.position.getZ(i) - b.cz);
-      nrm.push(src.normal.getX(i), src.normal.getY(i), src.normal.getZ(i)); uv.push(src.uv.getX(i), src.uv.getY(i)); col.push(src.color.getX(i), src.color.getY(i), src.color.getZ(i)); };
-    for (let i = f * b.segs; i < b.floors * b.segs; i++) if (b.hp[i]) {
-      const n = pos.length / 3, s = b.wallStart + i * 4;
-      for (let k = 0; k < 4; k++) take(s + k);
-      idx.push(n, n + 2, n + 1, n, n + 3, n + 2);
-    }
-    for (let k = f; k < b.floors; k++) {
-      const s = b.slabs[k], n = pos.length / 3;
-      for (let i = 0; i < s.count; i++) take(s.start + i);
-      for (const [i, j, l] of s.tris) idx.push(n + i, n + j, n + l);
-    }
-    const g = new THREE.BufferGeometry();
-    for (const [name, arr, size] of [['position', pos, 3], ['normal', nrm, 3], ['uv', uv, 2], ['color', col, 3]]) g.setAttribute(name, new THREE.Float32BufferAttribute(arr, size));
-    g.setIndex(idx);
-    const mesh = new THREE.Mesh(g, this.mat); mesh.position.set(b.cx, cut, b.cz); mesh.castShadow = true;
-    this.scene.add(mesh);
-    this.collapsing.push({ mesh, b: { ...b }, partial, v: 2, drop: b.h - cut, sunk: 0,
-      tx: lean ? lean[1] * 0.16 : rand(-0.03, 0.03), tz: lean ? -lean[0] * 0.16 : rand(-0.03, 0.03) });
+    // the falling mass is cut into blocks of storeys, which are crushed in turn
+    const per = Math.max(1, Math.ceil((b.floors - f) / 7)), blocks = [];
+    for (let lo = f; lo < b.floors; lo += per) blocks.push(this.block(b, lo, Math.min(b.floors, lo + per)));
+    const heap = partial ? 0 : clamp((b.h - b.base) * 0.08, 1, 6);
+    const away = lean || [rand(-1, 1), rand(-1, 1)], l = Math.hypot(...away) || 1;
+    this.collapsing.push({ blocks, b: { ...b }, partial, v: 2, sunk: 0, t: 0, heap, lx: away[0] / l, lz: away[1] / l,
+      // a part that breaks off up high topples clear of the walls below
+      drift: partial ? 5 : lean ? 1.6 : 0.4 });
     // the dome rests on the stadium's main structure
     const d = this.domeInfo;
     if (d && !d.dead && !partial && b === d.owner) {
       d.dead = true;
-      this.collapsing.push({ mesh: this.dome, v: 0, drop: 45, b: { x0: d.x - 60, x1: d.x + 60, z0: d.z - 60, z1: d.z + 60, h: 60 }, sunk: 0 });
+      this.collapsing.push({ blocks: [{ mesh: this.dome, x: this.dome.position.x, y: this.dome.position.y, z: this.dome.position.z, sx: 0, sz: 0, area: 8000 }],
+        b: { x0: d.x - 60, x1: d.x + 60, z0: d.z - 60, z1: d.z + 60, h: 60 }, v: 0, sunk: 0, t: 0, heap: 0, lx: 0, lz: 0, drift: 0 });
     }
     // Remove the static copy of what is falling, leaving a few ground-floor stubs.
     for (let k = f; k < b.floors; k++) {
@@ -723,31 +868,74 @@ export class World {
     else this.onCollapse?.(b);
   }
 
+  // Storeys [lo, hi) of a building as one falling mesh
+  block(b, lo, hi) {
+    const src = b.geo.attributes, pos = [], nrm = [], uv = [], col = [], idx = [];
+    const y0 = b.base + lo * b.fh;
+    const take = i => { pos.push(src.position.getX(i) - b.cx, src.position.getY(i) - y0, src.position.getZ(i) - b.cz);
+      nrm.push(src.normal.getX(i), src.normal.getY(i), src.normal.getZ(i)); uv.push(src.uv.getX(i), src.uv.getY(i)); col.push(src.color.getX(i), src.color.getY(i), src.color.getZ(i)); };
+    for (let i = lo * b.segs; i < hi * b.segs; i++) if (b.hp[i]) {
+      const n = pos.length / 3, s = b.wallStart + i * 4;
+      for (let k = 0; k < 4; k++) take(s + k);
+      idx.push(n, n + 2, n + 1, n, n + 3, n + 2);
+    }
+    for (let k = lo; k < hi; k++) {
+      const s = b.slabs[k], n = pos.length / 3;
+      for (let i = 0; i < s.count; i++) take(s.start + i);
+      for (const [i, j, l] of s.tris) idx.push(n + i, n + j, n + l);
+    }
+    const g = new THREE.BufferGeometry();
+    for (const [name, arr, size] of [['position', pos, 3], ['normal', nrm, 3], ['uv', uv, 2], ['color', col, 3]]) g.setAttribute(name, new THREE.Float32BufferAttribute(arr, size));
+    g.setIndex(idx);
+    const mesh = new THREE.Mesh(g, this.mat); mesh.position.set(b.cx, y0, b.cz); mesh.castShadow = true;
+    this.scene.add(mesh);
+    return { mesh, x: b.cx, y: y0, z: b.cz, sx: rand(-0.09, 0.09), sz: rand(-0.09, 0.09), area: Math.abs(signedArea(b.p)) };
+  }
+  // A block of storeys reaching the heap breaks apart
+  crush(c, block) {
+    const b = c.b, { x, z } = block.mesh.position, ox = x - block.x, oz = z - block.z;
+    const n = clamp(block.area / 18, 10, 90);
+    for (let i = 0; i < n; i++) {
+      const px = rand(b.x0, b.x1), pz = rand(b.z0, b.z1);
+      if (b.p && !contains(b, px, pz)) continue;
+      // chunks pile highest in the middle and spill out past the walls
+      const out = rand(0, 1) ** 2 * 9, dx = px - block.x, dz = pz - block.z, l = Math.hypot(dx, dz) || 1;
+      this.fx.rubble.add(px + ox, rand(0.5, c.heap + 2), pz + oz, rand(0.6, 3.4), rand(0.25, 1), rand(0.6, 2.8),
+        pick([0x8a857b, 0x6f6a63, 0x9c968a, 0x7d5e4c, 0x5a5650]), dx / l * out, rand(0, 5), dz / l * out);
+    }
+    const r = Math.sqrt(block.area) / 2;
+    for (let i = 0; i < 14; i++) { // dust rolls out along the streets
+      const a = rand(0, Math.PI * 2), speed = rand(6, 18), g = rand(0.46, 0.6);
+      this.fx.smoke.emit({ x: block.x + ox + Math.cos(a) * r, y: rand(1, 5), z: block.z + oz + Math.sin(a) * r, vx: Math.cos(a) * speed, vy: rand(0.5, 3), vz: Math.sin(a) * speed,
+        r: g, g: g * 0.95, b: g * 0.88, a: 0.7, s: clamp(r * 0.5, 3, 10), grow: 6, drag: 0.9, life: rand(3, 7) });
+    }
+    this.scene.remove(block.mesh);
+    if (block.mesh !== this.dome) block.mesh.geometry.dispose();
+    this.onImpact?.({ x: block.x + ox, y: 1, z: block.z + oz }, r);
+  }
+
   update(dt) {
+    this.updateSlabs(dt);
     if (this.ripples) { this.ripples.offset.x += dt * 0.012; this.ripples.offset.y += dt * 0.007; }
     for (const c of this.collapsing) {
-      c.v += 9 * dt; c.sunk += c.v * dt;
-      c.mesh.position.y -= c.v * dt;
-      c.mesh.rotation.x += (c.tx || 0) * dt; c.mesh.rotation.z += (c.tz || 0) * dt;
+      c.v += 10 * dt; c.sunk += c.v * dt; c.t += dt;
       const b = c.b, w = b.x1 - b.x0, dp = b.z1 - b.z0;
-      for (let i = 0; i < 2; i++) {
+      c.blocks.forEach((k, i) => {
+        const slide = c.drift * c.t * c.t * (1 + i * 0.25);
+        k.mesh.position.set(k.x + c.lx * slide, k.y - c.sunk, k.z + c.lz * slide);
+        const lean = Math.min(0.5, c.t * c.t * 0.04 * c.drift);
+        k.mesh.rotation.set(k.sx * c.t + c.lz * lean, 0, k.sz * c.t - c.lx * lean);
+      });
+      // the lowest block is crushed as it meets the heap, which slows the rest
+      while (c.blocks.length && c.blocks[0].y - c.sunk <= c.heap) { this.crush(c, c.blocks.shift()); c.v *= 0.8; }
+      for (let i = 0; i < 3; i++) {
         const side = Math.random() < 0.5;
         const x = side ? rand(b.x0, b.x1) : pick([b.x0, b.x1]), z = side ? pick([b.z0, b.z1]) : rand(b.z0, b.z1);
-        const dustY = c.partial ? b.h - c.drop : 0;
+        const dustY = c.partial ? Math.max(0, b.h - c.sunk) : 0;
         if (Math.random() < dt * 30) this.fx.dust(x, dustY + rand(0, 6), z, clamp((w + dp) / 10, 4, 10), 1);
-        if (Math.random() < dt * 25) this.fx.debris.add(x, rand(2, Math.max(3, b.h - c.sunk)), z, rand(0.5, 2), rand(0.3, 1), rand(0.5, 2), 0x8f897e, rand(-6, 6), rand(-2, 3), rand(-6, 6));
+        if (Math.random() < dt * 30) this.fx.debris.add(x, rand(2, Math.max(3, b.h - c.sunk)), z, rand(0.5, 2), rand(0.3, 1), rand(0.5, 2), 0x8f897e, rand(-7, 7), rand(-2, 3), rand(-7, 7));
       }
-      if (c.sunk >= c.drop) {
-        this.scene.remove(c.mesh); c.done = true;
-        if (c.partial) { this.fx.dust((b.x0 + b.x1) / 2, b.h - c.drop, (b.z0 + b.z1) / 2, 10, 8); continue; }
-        const n = clamp(w * dp / 14, 15, 220);
-        for (let i = 0; i < n; i++) {
-          const x = rand(b.x0, b.x1), z = rand(b.z0, b.z1);
-          if (b.p && !contains(b, x, z)) continue;
-          this.fx.rubble.add(x, rand(0.2, 1.4), z, rand(1, 4), rand(0.3, 1.2), rand(1, 3.5), pick([0x8a857b, 0x6f6a63, 0x9c968a, 0x7d5e4c]), 0, 0, 0, true);
-        }
-        this.fx.dust((b.x0 + b.x1) / 2, 4, (b.z0 + b.z1) / 2, 14, 14);
-      }
+      if (!c.blocks.length) { c.done = true; this.fx.dust((b.x0 + b.x1) / 2, 4, (b.z0 + b.z1) / 2, 14, 16); }
     }
     this.collapsing = this.collapsing.filter(c => !c.done);
     const t = this.tower;

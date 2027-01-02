@@ -1,6 +1,7 @@
 // Parts that break off vehicles and tumble as separate objects.
 import * as THREE from '../vendor/three.module.min.js';
 import { rand } from './util.js';
+import { crumple } from './damage.js';
 
 const V = THREE.Vector3, box = new THREE.Box3(), size = new V();
 
@@ -40,6 +41,11 @@ export class Wreckage {
       o.material = burnt.get(o.material);
     });
     const kind = model.spec?.kind;
+    // the blast folds the shell in from one side and above (tanks barely bend)
+    const centre = model.group.getWorldPosition(new V()); centre.y += kind === 'heli' ? 0 : 1.6;
+    const give = kind === 'tank' ? 0.25 : 1, side = new V(rand(-1, 1), 0, rand(-1, 1)).normalize();
+    crumple(model.group, centre.clone().addScaledVector(side, -(model.hw || 1.5)), side, 2.6, 0.7 * give);
+    crumple(model.group, centre.clone().setY(centre.y + 1.4), new V(0, -1, 0), 2.2, 0.45 * give);
     if (kind === 'heli') {
       this.shed(model, ['blade'], 4, 16); this.shed(model, ['tailblade'], 2, 10);
       if (Math.random() < 0.7) this.shed(model, ['tail'], 1, 5);

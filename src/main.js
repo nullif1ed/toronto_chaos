@@ -6,10 +6,12 @@ import { Pedestrians } from './actors.js';
 import { Traffic } from './traffic.js';
 import { VEHICLES, WEAPONS } from './vehicles.js';
 import { buildModel } from './models.js';
+import { loadModels } from './assets3d.js';
+import { crumple } from './damage.js';
 import { Wreckage } from './wreckage.js';
 import { overlap } from './collide.js';
 import { Response } from './response.js';
-import { initAudio, sound, setEngine } from './audio.js';
+import { initAudio, sound, setEngine, ambience } from './audio.js';
 import { rand, clamp, angleDiff } from './util.js';
 import { GFX, PHOTO, loadAssets, createPipeline, rememberGraphics } from './graphics.js';
 
@@ -190,7 +192,11 @@ class Player {
       if (w.steer) w.pivot.rotation.y = this.steer * w.steer;
     }
     for (const tr of m.tracks) tr.mat.map.offset.x -= (this.speed - tr.side * this.yawRate * 1.6) * dt * 4.5;
-    setEngine(true, 35 + Math.abs(this.speed) * 3 + Math.abs(f) * 8, 0.16);
+    // revs climb through each gear and drop at the change
+    const pace = Math.min(1, Math.abs(this.speed) / s.speed), throttle = Math.abs(f) + Math.abs(t) * (tracked ? 0.6 : 0);
+    const gear = Math.min(3, Math.floor(pace * 4));
+    const rev = clamp(pace < 0.02 ? throttle * 0.35 : 0.25 + (pace * 4 - gear) * 0.5 + gear * 0.08, 0, 1);
+    setEngine(!tracked ? 'wheeled' : s.id === 'abrams' ? 'turbine-tank' : 'diesel-tank', rev, Math.min(1, throttle), pace);
   }
   fly(dt) {
     const s = this.spec;
@@ -214,7 +220,7 @@ class Player {
     this.tilt.x += (lf / s.speed * 0.25 - this.tilt.x) * Math.min(1, dt * 4);
     this.tilt.z += (lr / s.speed * 0.35 - this.tilt.z) * Math.min(1, dt * 4);
     for (const { r: rotor, axis } of this.model.rotors) rotor.rotation[axis] += dt * 31;
-    setEngine(true, 46 + 7 * Math.sin(performance.now() / 22), 0.2);
+    setEngine('heli', this.vel.length() / s.speed, Math.min(1, Math.abs(f) * 0.5 + Math.abs(up)));
   }
   update(dt) {
     if ((this.unhit += dt) > 15) this.hp = Math.min(this.spec.hp, this.hp + this.spec.hp * 0.02 * dt); // field repairs
@@ -315,9 +321,9 @@ function hitscan(w, from, dir) {
   const p = h.point;
   scare(p.x, p.z, 30);
   if (h.part) { world.props.hit(h.part, w, dir); fx.sparks(p.x, p.y, p.z, 2); }
-  else if (h.unit) { response.hurt(h.unit, w, h.zone, dir); fx.sparks(p.x, p.y, p.z, 4); }
+  else if (h.unit) { response.hurt(h.unit, w, h.zone, dir, 1, p); fx.sparks(p.x, p.y, p.z, 4); }
   else if (h.ped) (response.forces.list.includes(h.ped) ? response.forces : peds).ragdoll(h.ped, dir.x * 7, 2.5, dir.z * 7);
-  else if (h.car) { traffic.shoot(h.car, w.car); fx.sparks(p.x, p.y, p.z, 5); }
+  else if (h.car) { traffic.shoot(h.car, w.car, p, dir); fx.sparks(p.x, p.y, p.z, 5); }
   else {
     fx.sparks(p.x, p.y, p.z, 3);
     if (Math.random() < 0.3) fx.dust(p.x, p.y, p.z, 0.8, 1);
@@ -328,7 +334,7 @@ function hitscan(w, from, dir) {
 function explode(p, w, hostile = false, direct = null, dir = null) {
   const { radius } = w;
   if (!hostile) {
-    if (direct) response.hurt(direct.unit, w, direct.zone, dir);
+    if (direct) response.hurt(direct.unit, w, direct.zone, dir, 1, p);
     response.blast(p, w, direct?.unit);
   }
   fx.explosion(p.x, Math.max(p.y, 1), p.z, radius * 0.75);
@@ -389,16 +395,17 @@ function collideVehicles() {
   if (!player.flying && player.hp > 0) bodies.push({ kind: 'player', o: player, mass: player.spec.mass, hl: player.model.hl, hw: player.model.hw });
   for (const u of response.units) if (u.type !== 'heli') bodies.push({ kind: 'unit', o: u, mass: u.dead ? u.t.mass * 0.7 : u.t.mass, hl: u.model.hl, hw: u.model.hw });
   const heavy = bodies.length;
-  for (const c of traffic.list) if (!c.off && c.pos.y < 2) bodies.push({ kind: 'car', o: c, mass: c.style === 2 ? 2.6 : 1.6, hl: traffic.styles[c.style].hl, hw: 1 });
+  for (const c of traffic.list) if (!c.off && c.pos.y < 2) { const t = traffic.styles[c.style]; bodies.push({ kind: 'car', o: c, mass: t.mass, hl: t.hl, hw: t.hw }); }
   const foot = b => ({ x: b.o.pos.x, z: b.o.pos.z, yaw: b.o.yaw, hl: b.hl, hw: b.hw });
   const push = (b, dx, dz) => {
     if (b.kind === 'car') traffic.shove(b.o, dx, dz);
     else if (b.kind === 'unit') { if (b.o.dead) { b.o.pos.x += dx; b.o.pos.z += dz; } else traffic.shove(b.o, dx, dz); b.o.model.group.position.copy(b.o.pos); }
     else { b.o.pos.x += dx; b.o.pos.z += dz; b.o.model.group.position.copy(b.o.pos); }
   };
-  // civilian cars avoid each other by driving, so only heavy bodies are tested as the first of a pair
-  for (let i = 0; i < heavy; i++) for (let j = i + 1; j < bodies.length; j++) {
+  // calm civilian cars keep apart by driving; frightened ones do crash into each other
+  for (let i = 0; i < bodies.length; i++) for (let j = i + 1; j < bodies.length; j++) {
     const a = bodies[i], b = bodies[j];
+    if (i >= heavy && (Math.abs(a.o.pos.x - b.o.pos.x) > 14 || Math.abs(a.o.pos.z - b.o.pos.z) > 14 || !(a.o.panic || b.o.panic || a.o.wreck || b.o.wreck))) continue;
     const hit = overlap(foot(a), foot(b));
     if (!hit) continue;
     const share = b.mass / (a.mass + b.mass), { nx, nz, depth } = hit;
@@ -409,15 +416,24 @@ function collideVehicles() {
     if (closing <= 0.5) continue;
     // momentum goes from the faster body to the slower one
     a.o.speed *= 1 - share * 0.8 * Math.abs(Math.sin(a.o.yaw) * nx + Math.cos(a.o.yaw) * nz);
+    const contact = new V((a.o.pos.x + b.o.pos.x) / 2, 0.9, (a.o.pos.z + b.o.pos.z) / 2), normal = new V(nx, 0, nz);
+    // bodywork folds where they meet
+    if (closing > 2.5) {
+      const depth = Math.min(0.55, closing * 0.035);
+      if (b.kind === 'car') traffic.dent(b.o, contact, normal.clone().negate(), 1.6, depth);
+      if (a.kind === 'car') traffic.dent(a.o, contact, normal, 1.6, depth);
+      for (let k = 0; k < 6; k++) fx.debris.add(contact.x, 1, contact.z, rand(0.05, 0.25), 0.04, rand(0.05, 0.3), k % 2 ? 0xa9c7d6 : 0x2b2b2e, rand(-4, 4), rand(1, 5), rand(-4, 4));
+      sound('crash', player.pos.distanceTo(contact));
+    }
     if (b.kind === 'car') {
-      if (closing * a.mass > 60 && !b.o.wreck) traffic.destroy(b.o, -nx * closing * 0.6, closing * 0.15, -nz * closing * 0.6);
-      else b.o.speed *= 0.3;
-    } else b.o.speed *= 0.5;
+      if (closing * a.mass > 60 && !b.o.wreck) traffic.destroy(b.o, -nx * closing * 0.6, closing * 0.15, -nz * closing * 0.6, contact);
+      else b.o.speed *= closing > 2.5 ? 0.3 : 0.85; // a nudge only checks it
+    } else b.o.speed *= closing > 2.5 ? 0.5 : 0.85;
     if (closing > 5) {
       fx.sparks((a.o.pos.x + b.o.pos.x) / 2, 1.4, (a.o.pos.z + b.o.pos.z) / 2, 10);
       const ram = { av: closing * a.mass * 0.12, pen: 9 };
       if (b.kind === 'unit') { response.hurt(b.o, ram); response.crime(8); }
-      if (a.kind === 'player') { sound('boom', 20); shake = Math.max(shake, Math.min(0.7, closing / 30)); a.o.damage(closing * b.mass * 0.15, true); }
+      if (a.kind === 'player') { shake = Math.max(shake, Math.min(0.7, closing / 30)); a.o.damage(closing * b.mass * 0.15, true); }
     }
   }
 }
@@ -549,7 +565,7 @@ function show(id) {
   paused = !!id;
   for (const m of ['menu', 'help', 'dead']) $(m).hidden = m !== id;
   $('hud').hidden = !!id || !player;
-  if (id) { document.exitPointerLock?.(); setEngine(false, 40, 0); mouse.fill(false); for (const k in keys) keys[k] = false; }
+  if (id) { document.exitPointerLock?.(); setEngine(null); ambience({}); mouse.fill(false); for (const k in keys) keys[k] = false; }
 }
 function lock() { try { renderer.domElement.requestPointerLock()?.catch?.(() => {}); } catch { /* not supported */ } }
 function deploy() {
@@ -667,6 +683,7 @@ function step(dt) {
   collideVehicles();
   updateShells(dt);
   wreckage.update(dt);
+  ambience({ siren: Math.min(Infinity, ...response.units.filter(u => !u.dead && (u.type === 'cruiser' || u.type === 'swat')).map(u => u.pos.distanceTo(player.pos))) });
   peds.update(dt, player.pos);
   traffic.update(dt, player.pos, player, response.units.filter(u => u.type !== 'heli').map(u => ({ x: u.pos.x, z: u.pos.z, r: u.model.hw })));
   response.update(dt, player);
@@ -697,18 +714,19 @@ async function load() {
   wreckage = new Wreckage(scene, fx);
   roads = new Roads(data);
   world = new World(scene, data, fx, assets, roads);
+  $('loading').textContent = 'Loading vehicles…';
+  await loadModels();
   peds = new Pedestrians(scene, world, roads, fx);
-  traffic = new Traffic(scene, world, roads, fx);
+  traffic = new Traffic(scene, world, roads, fx, 130, cityId);
+  traffic.peds = peds; traffic.wreckage = wreckage;
   response = new Response(scene, world, roads, fx, peds, { canada: city.canada, notify, fireShell, traffic, wreckage, explode: (p, w) => explode(p, w, true) });
   world.onCollapse = b => { scare(b.cx, b.cz, 160); sound('collapse', player ? player.pos.distanceTo(new V(b.cx, 0, b.cz)) : 0); peds.blast(b.cx, 1, b.cz, Math.min(b.x1 - b.x0, b.z1 - b.z0) / 2 + 2); traffic.blast(b.cx, 1, b.cz, Math.min(b.x1 - b.x0, b.z1 - b.z0) / 2 + 2); };
+  let glassAt = 0;
+  world.onGlass = (x, z) => { if (player && performance.now() > glassAt) { glassAt = performance.now() + 140; sound('glass', Math.hypot(x - player.pos.x, z - player.pos.z)); } };
   world.onImpact = (p, r) => { peds.blast(p.x, p.y, p.z, r); traffic.blast(p.x, p.y, p.z, r); };
   traffic.onExplode = c => { peds.blast(c.pos.x, 1, c.pos.z, 4); peds.scare(c.pos.x, c.pos.z, 60); if (player) sound('boom', player.pos.distanceTo(c.pos)); };
-  const wheelGeo = new THREE.CylinderGeometry(1, 1, 0.7, 18).rotateZ(Math.PI / 2), wheelMat = new THREE.MeshStandardMaterial({ color: 0x151517, roughness: 0.95 });
-  traffic.onWheel = (c, r) => {
-    const w = new THREE.Mesh(wheelGeo, wheelMat); w.scale.setScalar(r); w.position.set(c.pos.x, r, c.pos.z); scene.add(w);
-    wreckage.detach(w, rand(-9, 9), rand(3, 9), rand(-9, 9));
-  };
   drawMapImage();
+  $('mapCredit').textContent = data.attribution;
   $('trafficCredit').textContent = data.traffic ? `Traffic volumes: ${data.traffic.credit}.` : 'Traffic volumes here are estimated from road type.';
   buildMenu();
   $('loading').remove();

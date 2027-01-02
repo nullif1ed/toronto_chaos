@@ -5,6 +5,7 @@ import { VEHICLES } from './vehicles.js';
 import { buildModel, policeModel } from './models.js';
 import { Path } from './lanes.js';
 import { overlap } from './collide.js';
+import { crumple } from './damage.js';
 import { sound } from './audio.js';
 import { rand, pick, clamp, angleDiff } from './util.js';
 
@@ -23,7 +24,7 @@ const TYPES = {
   jltv: { hp: 230, mass: 12, speed: 22, range: 70, armor: 2, crew: 3, heat: 60, gun: { reload: 0.16, dmg: 7, hit: 0.5, sound: 'hmg' } },
   lav: { hp: 360, mass: 28, speed: 18, range: 120, armor: 3, crew: 4, heat: 100, gun: { reload: 0.45, shell: 300, radius: 2.6, power: 2, pen: 3, dmg: 26, wall: 8, sound: 'auto' } },
   tank: { hp: 820, mass: 64, speed: 13, range: 170, armor: 5, crew: 0, heat: 180, gun: { reload: 5.5, shell: 260, radius: 7, power: 12, pen: 5, dmg: 150, wall: 80, sound: 'cannon' } },
-  heli: { hp: 170, mass: 8, speed: 40, range: 150, armor: 1, crew: 0, heat: 150, gun: { reload: 0.14, dmg: 6, hit: 0.4, sound: 'auto' }, rocket: { reload: 6, shell: 130, radius: 5, power: 8, pen: 4, dmg: 60, wall: 30, sound: 'rocket', trail: true } },
+  heli: { hp: 150, mass: 8, speed: 40, range: 150, armor: 0, crew: 0, heat: 150, gun: { reload: 0.14, dmg: 6, hit: 0.4, sound: 'auto' }, rocket: { reload: 6, shell: 130, radius: 5, power: 8, pen: 4, dmg: 60, wall: 30, sound: 'rocket', trail: true } },
 };
 // How much of a hit gets through: heavier weapons than the armour do full damage.
 const penetration = (pen, armor) => pen > armor ? 1 : pen === armor ? 0.6 : pen === armor - 1 ? 0.12 : 0;
@@ -94,7 +95,7 @@ export class Response {
     const path = new Path(0); path.add(e);
     const at = path.at(0);
     const u = { type, t, model, hp: t.hp, path, s: 0, speed: 0, avoid: 0, steer: 0, roll: 0, reverse: 0, stuck: 0, waited: 0, ended: 0, recent: [], panic: 1, fx: player.pos.x, fz: player.pos.z, top: t.speed,
-      i: 1000 + this.units.length, pos: new V(at.x, type === 'heli' ? 90 : 0, at.z), rot: new THREE.Euler(), yaw: Math.atan2(at.tx, at.tz), trackHp: t.hp * 0.35, gunHp: t.hp * 0.3, stage: 0,
+      i: 1000 + this.units.length, emergency: true, wb: model.wheelbase, a: 0, pos: new V(at.x, type === 'heli' ? 90 : 0, at.z), rot: new THREE.Euler(), yaw: Math.atan2(at.tx, at.tz), trackHp: t.hp * 0.35, gunHp: t.hp * 0.3, stage: 0,
       cool: rand(2, 4), rcool: rand(4, 8), crew: t.crew, orbit: rand(0, 6), dead: false, timer: 0, vel: new V(), planIn: 0 };
     model.group.position.copy(u.pos); model.group.rotation.y = u.yaw;
     this.scene.add(model.group);
@@ -283,19 +284,23 @@ export class Response {
   say(text) { if (performance.now() > this.messageAt) { this.messageAt = performance.now() + 2500; this.opts.notify(text); } }
 
   // One weapon strike. zone: hull, turret, track, tail, rotor or wing. scale < 1 for splash.
-  hurt(u, w, zone = 'hull', dir = null, scale = 1) {
+  hurt(u, w, zone = 'hull', dir = null, scale = 1, point = null) {
     if (u.dead) return;
     // running gear, tails and rotors are less protected than the hull
     const soft = zone === 'track' || zone === 'tail' || zone === 'rotor';
     const armor = Math.max(0, u.t.armor - (soft ? 1 : 0));
+    // thin skin, engines and rotors: even rifle-calibre fire tells on a helicopter
+    const fragile = u.type === 'heli' && w.pen <= 2 ? 1.6 : 1;
     let factor = penetration(w.pen, armor);
     if (!factor) { if (scale === 1) this.say('No penetration: use a heavier weapon'); return; }
     if (dir && u.type !== 'heli') { // rear and side armour are thinner
       const along = dir.x * Math.sin(u.yaw) + dir.z * Math.cos(u.yaw);
       factor *= along > 0.5 ? 1.7 : Math.abs(along) < 0.5 ? 1.3 : 1;
     }
-    const dmg = w.av * factor * scale;
+    const dmg = w.av * factor * scale * fragile;
     this.quiet = 0;
+    // plate buckles where a round gets through
+    if (point && dir && (w.av >= 25 || Math.random() < 0.15)) crumple(u.model.group, point, dir, 0.25 + Math.min(0.9, w.av / 400), 0.05 + Math.min(0.25, w.av / 1500));
     u.hp -= dmg * (soft ? 0.5 : 1);
     if (zone === 'track' && (u.trackHp -= dmg) <= 0 && !u.immobile) {
       u.immobile = true; u.speed = 0; this.opts.wreckage.shed(u.model, ['wheel', 'track'], 1, 4); this.say('Running gear destroyed: target immobilised');

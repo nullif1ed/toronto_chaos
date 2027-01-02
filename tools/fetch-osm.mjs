@@ -1,11 +1,11 @@
 // Downloads city centres from OpenStreetMap and writes data/<city>.json.
 // Usage: node tools/fetch-osm.mjs [city ...]   (data (c) OpenStreetMap contributors, ODbL)
 // Run fetch-traffic.mjs afterwards.
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 // bbox: [south, west, north, east]. spawns: [label, OSM name pattern, fallback lat, fallback lon]
 const CITIES = {
-  toronto: { bbox: [43.6385, -79.3945, 43.6545, -79.3745], spawns: [
+  toronto: { bbox: [43.6385, -79.3945, 43.6575, -79.3745], spawns: [
     ['Union Station', /^Union Station$/, 43.6453, -79.3806], ['CN Tower', /^CN Tower$/, 43.6426, -79.3871], ['Rogers Centre', /^Rogers Centre$/, 43.6414, -79.3894],
     ['City Hall / Nathan Phillips Square', /^Nathan Phillips Square$/, 43.6525, -79.3835], ['Yonge & Dundas (Sankofa Square)', /^(Sankofa|Yonge.Dundas) Square$/, 43.6561, -79.3802],
     ['Scotiabank Arena', /^Scotiabank Arena$/, 43.6435, -79.3791], ['St. Lawrence Market', /^St\.? Lawrence Market/, 43.6487, -79.3716]] },
@@ -85,7 +85,7 @@ async function build(city) {
 );out body geom qt;`);
   const named = await overpass(city, `[out:json][timeout:120];(${spawns.map(s => `nwr["name"~"${s[1].source.replace(/\\/g, '\\\\')}"](${S - 0.002},${W - 0.002},${N + 0.002},${E + 0.002});`).join('')});out tags center qt;`);
 
-  const outlines = [], parts = [], roads = [], rails = [], parks = [], water = [], shore = [];
+  const columns = [], outlines = [], parts = [], roads = [], rails = [], parks = [], water = [], shore = [];
   const points = { stops: [], signals: [], lamps: [], benches: [], shelters: [], bins: [], trees: [] };
   for (const el of elements) {
     const t = el.tags || {};
@@ -102,6 +102,13 @@ async function build(city) {
       const role = r => stitch((el.members || []).filter(m => m.type === 'way' && m.geometry && (m.role || 'outer') === r).map(m => line(m.geometry)));
       outers = role('outer'); inners = role('inner');
     }
+    // free-standing columns, such as a station's colonnade
+    if (t['building:part'] === 'column' && el.type === 'way') {
+      const ring = line(el.geometry), [x, z] = centroid(ring.slice(0, -1));
+      const r = ring.slice(0, -1).reduce((s, q) => s + Math.hypot(q[0] - x, q[1] - z), 0) / (ring.length - 1);
+      columns.push([Math.round(x * 10) / 10, Math.round(z * 10) / 10, Math.round(Math.max(0.35, Math.min(2, r)) * 100) / 100, num(t.height) ?? 12, num(t.min_height) ?? 0]);
+      continue;
+    }
     if (t.building || t['building:part']) {
       if (el.type === 'way') outers = stitch([line(el.geometry)]);
       if (t.location === 'underground' || num(t.layer) < 0 || t.building === 'roof' || t['building:part'] === 'roof') continue;
@@ -111,7 +118,9 @@ async function build(city) {
         if (p.length < 3 || area(p) < 25) continue;
         const holes = inners.filter(q => area(q) > 30 && inside(...centroid(q), p));
         const o = { p, holes: holes.length ? holes : undefined, h: Math.round(h * 10) / 10, est: tagged == null && levels == null ? 1 : undefined, n: t.name || undefined, t: t.building || 'part',
-          b: num(t.min_height) ?? (num(t['building:min_level']) != null ? num(t['building:min_level']) * 3.6 : undefined), m: t['building:material'] || undefined };
+          b: num(t.min_height) ?? (num(t['building:min_level']) != null ? num(t['building:min_level']) * 3.6 : undefined), m: t['building:material'] || undefined, c: t['building:colour'] || undefined, rc: t['roof:colour'] || undefined,
+          r: t['roof:shape'] && t['roof:shape'] !== 'flat' ? t['roof:shape'] : undefined, rh: num(t['roof:height']) ?? undefined,
+          x: tagged == null ? 1 : undefined, part: t['building:part'] && !t.building ? 1 : undefined };
         (t['building:part'] && !t.building ? parts : outlines).push(o);
       }
     } else if (t.highway) {
@@ -130,51 +139,75 @@ async function build(city) {
         points.trees.push([l[i - 1][0] + (l[i][0] - l[i - 1][0]) * s / len, l[i - 1][1] + (l[i][1] - l[i - 1][1]) * s / len]);
     }
   }
-  // Where an outline is detailed by building:part ways, use the parts for a truer skyline.
+  // Every building:part is drawn. The outline is drawn as well unless the parts
+  // already fill it, so towers on a wide podium (Toronto City Hall) survive.
   const buildings = [], used = new Set();
   for (const o of outlines) {
-    const mine = parts.filter(q => inside(...centroid(q.p), o.p));
-    if (mine.reduce((s, q) => s + area(q.p), 0) > area(o.p) * 0.6) {
-      for (const q of mine) if (!used.has(q)) { used.add(q); buildings.push({ ...q, n: q.n || o.n, t: o.t }); }
-    } else buildings.push(o);
+    const mine = parts.filter(q => !used.has(q) && inside(...centroid(q.p), o.p));
+    for (const q of mine) { used.add(q); buildings.push({ ...q, n: q.n || o.n, t: o.t }); }
+    if (mine.reduce((s, q) => s + area(q.p), 0) > area(o.p) * 0.6) continue;
+    // an outline's height is that of its tallest part, so keep only the podium under the parts
+    if (mine.length && o.h >= Math.max(...mine.map(q => q.h)) * 0.9) {
+      const bases = mine.map(q => q.b).filter(b => b > 2);
+      o.h = bases.length ? Math.min(...bases) : Math.min(12, ...mine.map(q => q.h));
+      delete o.x;
+    }
+    buildings.push(o);
   }
+  for (const q of parts) if (!used.has(q)) buildings.push(q);
   const half = [Math.round((E - W) / 2 * MX), Math.round((N - S) / 2 * MZ)];
   // Closed shoreline rings are islands or ponds. Open shorelines are flood filled:
-  // ground that cannot be reached from any building without crossing a shore is water.
+  // the water side of them is filled in.
   const closed = l => l.length > 3 && same(l[0], l.at(-1));
-  const wet = [...water, ...flood(shore.filter(l => !closed(l)), buildings, half)];
+  const wet = [...water, ...flood(shore.filter(l => !closed(l)), half)];
   const spots = spawns.map(([label, pattern, lat, lon]) => {
     const hit = named.find(el => pattern.test(el.tags?.name || '') && (el.center || el.lat));
     const [x, z] = hit ? xz(hit.center?.lat ?? hit.lat, hit.center?.lon ?? hit.lon) : xz(lat, lon);
     return { n: label, x: Math.max(-half[0] + 20, Math.min(half[0] - 20, x)), z: Math.max(-half[1] + 20, Math.min(half[1] - 20, z)), found: hit ? 1 : 0 };
   });
+  // --water-only refreshes the water of an existing file and leaves its fused buildings alone
+  const file = new URL(`../data/${city}.json`, import.meta.url);
+  if (process.env.WATER_ONLY) return writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file)), water: wet }));
   const out = { attribution: '© OpenStreetMap contributors (ODbL)', bbox: { s: S, w: W, n: N, e: E }, origin: [LAT0, LON0], half,
-    spawns: spots, buildings, roads, rails, parks, water: wet, ...points };
-  writeFileSync(new URL(`../data/${city}.json`, import.meta.url), JSON.stringify(out));
+    spawns: spots, buildings, columns, roads, rails, parks, water: wet, ...points };
+  writeFileSync(file, JSON.stringify(out));
   console.log(city, JSON.stringify({ buildings: buildings.length, estimatedHeight: buildings.filter(x => x.est).length, holes: buildings.filter(x => x.holes).length,
     roads: roads.length, ...Object.fromEntries(Object.entries(points).map(([k, v]) => [k, v.length])), spawnsFromOSM: spots.filter(s => s.found).length + '/' + spots.length }));
 }
 
-function flood(lines, buildings, half) {
+// OSM draws coastlines with the water on the right of the way. Each area fenced off by them
+// is water or land by which side of the shore mostly faces it.
+function flood(lines, half) {
   if (!lines.length) return [];
   const C = 6, HX = half[0] + 120, HZ = half[1] + 120, nx = Math.ceil(HX * 2 / C), nz = Math.ceil(HZ * 2 / C);
-  const grid = new Uint8Array(nx * nz); // 1 = shore, 2 = land
+  const grid = new Int32Array(nx * nz); // -1 = shore, otherwise the area's number
   const cell = (x, z) => { const i = Math.floor((x + HX) / C), j = Math.floor((z + HZ) / C); return i >= 0 && j >= 0 && i < nx && j < nz ? j * nx + i : -1; };
-  for (const l of lines) for (let k = 1; k < l.length; k++) {
-    const [ax, az] = l[k - 1], [bx, bz] = l[k], steps = Math.ceil(Math.hypot(bx - ax, bz - az) / 2) + 1;
-    for (let t = 0; t <= steps; t++) { const c = cell(ax + (bx - ax) * t / steps, az + (bz - az) * t / steps); if (c >= 0) grid[c] = 1; }
+  const along = visit => { for (const l of lines) for (let k = 1; k < l.length; k++) {
+    const [ax, az] = l[k - 1], [bx, bz] = l[k], len = Math.hypot(bx - ax, bz - az), steps = Math.ceil(len / 2) + 1;
+    for (let t = 0; t <= steps; t++) visit(ax + (bx - ax) * t / steps, az + (bz - az) * t / steps, (bx - ax) / (len || 1), (bz - az) / (len || 1));
+  } };
+  along((x, z) => { const c = cell(x, z); if (c >= 0) grid[c] = -1; });
+  let areas = 0;
+  for (let s = 0; s < grid.length; s++) {
+    if (grid[s]) continue;
+    const id = ++areas, stack = [s];
+    const add = c => { if (!grid[c]) { grid[c] = id; stack.push(c); } };
+    grid[s] = id;
+    while (stack.length) {
+      const c = stack.pop(), i = c % nx;
+      if (i > 0) add(c - 1); if (i < nx - 1) add(c + 1); if (c >= nx) add(c - nx); if (c < nx * (nz - 1)) add(c + nx);
+    }
   }
-  const stack = [];
-  const seed = c => { if (c >= 0 && !grid[c]) { grid[c] = 2; stack.push(c); } };
-  for (const o of buildings) seed(cell(...centroid(o.p)));
-  while (stack.length) {
-    const c = stack.pop(), i = c % nx;
-    if (i > 0) seed(c - 1); if (i < nx - 1) seed(c + 1); if (c >= nx) seed(c - nx); if (c < nx * (nz - 1)) seed(c + nx);
-  }
+  // x is east and z is south, so the right of heading (dx, dz) is (-dz, dx)
+  const vote = new Int32Array(areas + 1);
+  along((x, z, dx, dz) => {
+    for (const side of [1, -1]) { const c = cell(x - dz * side * 9, z + dx * side * 9); if (c >= 0 && grid[c] > 0) vote[grid[c]] += side; }
+  });
+  const wet = c => grid[c] > 0 && vote[grid[c]] > 0;
   const rects = [], open = new Map();
   for (let j = 0; j <= nz; j++) {
     const runs = new Set();
-    for (let i = 0; j < nz && i < nx; i++) if (!grid[j * nx + i]) { let e = i; while (e < nx && !grid[j * nx + e]) e++; runs.add(`${i},${e}`); i = e; }
+    for (let i = 0; j < nz && i < nx; i++) if (wet(j * nx + i)) { let e = i; while (e < nx && wet(j * nx + e)) e++; runs.add(`${i},${e}`); i = e; }
     for (const [k, j0] of open) if (!runs.has(k)) {
       const [a, b] = k.split(',').map(Number), x0 = a * C - HX, x1 = b * C - HX, z0 = j0 * C - HZ, z1 = j * C - HZ;
       rects.push([[x0, z0], [x1, z0], [x1, z1], [x0, z1]]); open.delete(k);

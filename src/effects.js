@@ -66,9 +66,18 @@ class Particles {
 
 // Tumbling chunks of masonry and glass that fall and come to rest
 class Debris {
-  constructor(scene, max) {
+  constructor(scene, max, jagged = false) {
     this.max = max; this.next = 0;
-    this.mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), max);
+    const shape = new THREE.BoxGeometry(1, 1, 1);
+    if (jagged) { // knock the corners about so chunks do not look like dice
+      const p = shape.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const x = p.getX(i), y = p.getY(i), z = p.getZ(i), n = k => (Math.sin(x * 91 + y * 47 + z * 13 + k * 7) * 437.5) % 1 * 0.42;
+        p.setXYZ(i, x * (1 + n(1)), y * (1 + n(2)), z * (1 + n(3)));
+      }
+      shape.computeVertexNormals();
+    }
+    this.mesh = new THREE.InstancedMesh(shape, new THREE.MeshLambertMaterial(), max);
     this.mesh.frustumCulled = false; this.mesh.castShadow = true;
     this.items = [];
     dummy.scale.set(0, 0, 0); dummy.updateMatrix();
@@ -113,8 +122,8 @@ export class Effects {
   constructor(scene) {
     this.smoke = new Particles(scene, 2500, false);
     this.fire = new Particles(scene, 1500, true);
-    this.debris = new Debris(scene, 2500);
-    this.rubble = new Debris(scene, 5000);
+    this.debris = new Debris(scene, 2500, true);
+    this.rubble = new Debris(scene, 6000, true);
     this.flash = new THREE.PointLight(0xffaa55, 0, 90, 1.5);
     scene.add(this.flash);
     this.tracers = Array.from({ length: 160 }, () => {

@@ -1,45 +1,14 @@
-// Procedural military and police vehicles. Local +z is forward, +x is the left side.
+// Military and police vehicles. Local +z is forward, +x is the left side.
+// Most are textured models (see tools/build-models.mjs) rigged here with weapons,
+// steering and parts that break off. The Little Bird is built from primitives.
 import * as THREE from '../vendor/three.module.min.js';
 import { RoundedBoxGeometry } from '../vendor/addons/geometries/RoundedBoxGeometry.js';
 import { loft, optimize } from './geom.js';
+import { MODELS } from './assets3d.js';
+import { carve } from './damage.js';
 import { PHOTO } from './graphics.js';
 
 const V = THREE.Vector3, HALF = Math.PI / 2;
-
-let linkTexture;
-function trackTexture() {
-  if (!linkTexture) {
-    const c = document.createElement('canvas'); c.width = 64; c.height = 64;
-    const g = c.getContext('2d');
-    g.fillStyle = '#1c1c1d'; g.fillRect(0, 0, 64, 64);
-    g.fillStyle = '#4a4846'; g.fillRect(4, 0, 30, 64);
-    g.fillStyle = '#2c2b2a'; g.fillRect(4, 28, 30, 8);
-    g.fillStyle = '#6a655e'; g.fillRect(40, 10, 10, 44);
-    linkTexture = new THREE.CanvasTexture(c);
-    linkTexture.wrapS = linkTexture.wrapT = THREE.RepeatWrapping; linkTexture.colorSpace = THREE.SRGBColorSpace;
-  }
-  const t = linkTexture.clone(); t.needsUpdate = true;
-  return t;
-}
-// A continuous track loop around the front and rear wheels
-function trackLoop(z0, z1, y, r, width) {
-  const path = [];
-  for (let i = 0; i <= 12; i++) { const a = -HALF + i / 12 * Math.PI; path.push([z1 + Math.cos(a) * r, y + Math.sin(a) * r]); }
-  for (let i = 0; i <= 12; i++) { const a = HALF + i / 12 * Math.PI; path.push([z0 + Math.cos(a) * r, y + Math.sin(a) * r]); }
-  path.push(path[0]);
-  const pos = [], uv = [], idx = [];
-  let u = 0;
-  path.forEach(([z, h], i) => {
-    if (i) u += Math.hypot(z - path[i - 1][0], h - path[i - 1][1]);
-    pos.push(-width / 2, h, z, width / 2, h, z); uv.push(u * 4.5, 0, u * 4.5, 1);
-    if (i) { const n = i * 2; idx.push(n - 2, n - 1, n + 1, n - 2, n + 1, n); }
-  });
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  g.setIndex(idx); g.computeVertexNormals();
-  return g;
-}
 
 function kit(color) {
   const std = (c, roughness = 0.82, metalness = 0.12) => new THREE.MeshStandardMaterial({ color: c, roughness, metalness });
@@ -72,36 +41,10 @@ function kit(color) {
   return { M, add, box, cyl, hull, group, marker };
 }
 
-// Tyre with tread blocks, dished rim and wheel bolts. Returns steering pivot and spinner.
-function wheel(K, model, parent, x, y, z, r, w, steer = 0) {
-  const { M, add, box, cyl, group } = K;
-  const pivot = group(parent, x, y, z), spin = group(pivot), side = Math.sign(x);
-  const profile = [[r * 0.6, -w / 2], [r * 0.9, -w / 2], [r * 0.99, -w * 0.38], [r, 0], [r * 0.99, w * 0.38], [r * 0.9, w / 2], [r * 0.6, w / 2]].map(([a, b]) => new THREE.Vector2(a, b));
-  add(spin, new THREE.LatheGeometry(profile, 24).rotateZ(HALF), M.rubber);
-  for (let i = 0; i < 20; i++) {
-    const a = i / 20 * Math.PI * 2;
-    box(spin, w * 0.82, 0.07, r * 0.17, M.rubber, 0, Math.cos(a) * r, Math.sin(a) * r, a);
-  }
-  cyl(spin, r * 0.6, w * 0.5, M.dark, side * w * 0.1, 0, 0, 0, 0, HALF);
-  cyl(spin, r * 0.24, w * 0.9, M.paint, side * w * 0.12, 0, 0, 0, 0, HALF);
-  for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2; cyl(spin, r * 0.05, w * 0.72, M.steel, side * w * 0.12, Math.cos(a) * r * 0.42, Math.sin(a) * r * 0.42, 0, 0, HALF, r * 0.05, 8); }
-  model.wheels.push({ pivot, spin, r, steer, side });
-  model.parts.push({ obj: pivot, kind: 'wheel' });
-}
 const part = (K, model, parent, kind, build, x = 0, y = 0, z = 0) => {
   const g = K.group(parent, x, y, z); build(g); model.parts.push({ obj: g, kind }); return g;
 };
 const zone = (model, name, w, h, d, x, y, z) => model.boxes.push({ zone: name, box: new THREE.Box3(new V(x - w / 2, y - h / 2, z - d / 2), new V(x + w / 2, y + h / 2, z + d / 2)) });
-
-function smokeLaunchers(K, p, x, y, z) {
-  for (let i = 0; i < 4; i++) K.cyl(p, 0.07, 0.34, K.M.dark, x + Math.sign(x) * (i % 2) * 0.14, y + (i > 1 ? 0.14 : 0), z + (i % 2) * 0.1, 1.1, 0, -Math.sign(x) * 0.6);
-}
-function headlight(K, p, x, y, z) {
-  K.box(p, 0.34, 0.26, 0.14, K.M.dark, x, y, z - 0.05);
-  K.cyl(p, 0.09, 0.05, K.M.lamp, x, y, z + 0.04, HALF);
-  for (const dy of [-0.12, 0.12]) K.box(p, 0.4, 0.025, 0.12, K.M.black, x, y + dy, z + 0.05);
-}
-const periscope = (K, p, x, y, z, ry = 0) => { K.box(p, 0.2, 0.12, 0.12, K.M.dark, x, y, z, 0, ry); K.box(p, 0.15, 0.06, 0.02, K.M.glass, x + Math.sin(ry) * 0.07, y + 0.01, z + Math.cos(ry) * 0.07, 0, ry); };
 
 // Pintle-mounted gun that can swing to the aim point on its own
 function pintle(K, parent, x, y, z) {
@@ -113,179 +56,6 @@ function pintle(K, parent, x, y, z) {
   K.box(mount, 0.16, 0.2, 0.22, K.M.dark, 0.16, -0.02, 0);
   K.box(mount, 0.3, 0.3, 0.03, K.M.dark, 0, 0.06, 0.28);
   return { o: K.marker(mount, 0, 0.02, 1.22), mount };
-}
-
-function tank(K, model, spec) {
-  const { M, box, cyl, hull, group, marker } = K, { body } = model, leo = spec.id === 'leopard';
-  hull(body, [[-3.85, 0.95], [-3.9, 1.6], [-3.6, 1.72], [2.3, 1.75], [3.95, 1.28], [3.85, 1.05], [3.1, 0.55], [-3.3, 0.55]], 2.55, M.paint);
-  hull(body, [[-3.8, 1.5], [-3.8, 1.72], [2.4, 1.74], [3.8, 1.34], [3.8, 1.3], [-3.6, 1.45]], 3.7, M.paint);
-  for (const s of [-1, 1]) {
-    const mat = new THREE.MeshStandardMaterial({ map: trackTexture(), roughness: 0.75, metalness: 0.45, side: THREE.DoubleSide });
-    part(K, model, body, 'track', g => K.add(g, trackLoop(-3.25, 3.25, 0.62, 0.6, 0.62), mat, s * 1.62, 0, 0));
-    model.tracks.push({ mat, side: s });
-    for (let i = 0; i < 7; i++) {
-      const spin = group(model.group, s * 1.62, 0.52, -2.75 + i * 0.92);
-      cyl(spin, 0.46, 0.4, M.rubber, 0, 0, 0, 0, 0, HALF, 0.46, 20);
-      cyl(spin, 0.34, 0.46, M.paint, 0, 0, 0, 0, 0, HALF);
-      cyl(spin, 0.12, 0.56, M.dark, 0, 0, 0, 0, 0, HALF);
-      for (let k = 0; k < 6; k++) cyl(spin, 0.025, 0.5, M.steel, 0, Math.cos(k * 1.05) * 0.22, Math.sin(k * 1.05) * 0.22, 0, 0, HALF, 0.025, 6);
-      model.wheels.push({ pivot: spin, spin, r: 0.46, steer: 0, side: s });
-      if (i % 2 === 0) model.parts.push({ obj: spin, kind: 'wheel' });
-    }
-    for (const z of [-3.25, 3.25]) {
-      const spin = group(model.group, s * 1.62, 0.62, z);
-      cyl(spin, 0.4, 0.3, M.dark, 0, 0, 0, 0, 0, HALF, 0.4, 14);
-      for (let k = 0; k < 12; k++) box(spin, 0.32, 0.16, 0.08, M.steel, 0, Math.cos(k * 0.524) * 0.46, Math.sin(k * 0.524) * 0.46, k * 0.524);
-      model.wheels.push({ pivot: spin, spin, r: 0.5, steer: 0, side: s });
-    }
-    // bolted side skirts that can be shot off
-    for (let i = 0; i < 6; i++) part(K, model, body, 'panel', g => {
-      box(g, 0.09, leo && i > 3 ? 0.72 : 0.6, 1.24, M.paint, 0, 0, 0);
-      for (const dz of [-0.45, 0.45]) cyl(g, 0.035, 0.12, M.dark, s * 0.02, 0.2, dz, 0, 0, HALF, 0.035, 8);
-    }, s * 2.0, 1.22, -3.15 + i * 1.28);
-    headlight(K, body, s * 1.35, 1.55, 3.55);
-    cyl(body, 0.05, 2.6, M.steel, s * 1.2, 1.82, -1.6, HALF); // tow cable
-    box(body, 0.6, 0.2, 1.1, M.dark, s * 1.5, 1.85, -2.7);
-    box(body, 0.16, 0.24, 0.2, M.steel, s * 0.9, 1.2, 3.9);
-  }
-  // engine deck louvres, exhaust grilles and driver's station
-  for (let i = 0; i < 11; i++) box(body, 2.1, 0.06, 0.1, M.black, 0, 1.77, -3.55 + i * 0.17);
-  for (const x of [-0.75, 0.75]) { box(body, 0.9, 0.35, 0.08, M.black, x, 1.35, -3.9); for (let i = 0; i < 4; i++) box(body, 0.86, 0.03, 0.06, M.steel, x, 1.24 + i * 0.08, -3.93); }
-  part(K, model, body, 'hatch', g => { cyl(g, 0.34, 0.1, M.dark, 0, 0, 0); box(g, 0.3, 0.06, 0.08, M.steel, 0, 0.08, -0.15); }, leo ? 0.55 : 0, 1.8, 1.9);
-  for (const a of [-0.6, 0, 0.6]) periscope(K, body, (leo ? 0.55 : 0) + Math.sin(a) * 0.45, 1.84, 1.9 + Math.cos(a) * 0.45, a);
-
-  const turret = group(body, 0, 1.76, -0.25);
-  model.turret = turret; model.turretPart = turret;
-  cyl(turret, 1.3, 0.16, M.dark, 0, 0.06, 0, 0, 0, 0, 1.3, 28);
-  if (leo) {
-    hull(turret, [[-2.9, 0.18], [-2.9, 0.95], [0.7, 0.98], [1.35, 0.8], [1.35, 0.12]], 2.7, M.paint, 0, 0, 0, 0.1);
-    for (const s of [-1, 1]) { // arrowhead add-on armour
-      const w = group(turret, s * 0.88, 0.14, 1.35); w.rotation.y = s * 0.5;
-      hull(w, [[-0.2, 0], [1.25, 0.28], [0.25, 0.8], [-0.35, 0.78]], 1.05, M.paint);
-    }
-  } else {
-    hull(turret, [[-2.85, 0.2], [-2.85, 0.92], [0.5, 1.0], [2.15, 0.62], [2.3, 0.3], [1.7, 0.08]], 2.85, M.paint, 0, 0, 0, 0.14);
-    for (const s of [-1, 1]) box(turret, 0.28, 0.6, 2.4, M.paint, s * 1.38, 0.5, -0.5, 0, s * -0.06);
-  }
-  // bustle rack with stowage
-  for (const y of [0.35, 0.75]) box(turret, 2.7, 0.05, 0.05, M.steel, 0, y, -3.45);
-  for (let i = 0; i < 9; i++) box(turret, 0.04, 0.45, 0.04, M.steel, -1.32 + i * 0.33, 0.55, -3.45);
-  for (const [x, w, m] of [[-0.75, 0.8, M.dark], [0.2, 0.7, M.light], [0.95, 0.55, M.dark]]) part(K, model, turret, 'stowage', g => box(g, w, 0.4, 0.42, m, 0, 0, 0), x, 0.55, -3.15);
-  // commander's cupola, loader's hatch, sights
-  cyl(turret, 0.46, 0.18, M.paint, -0.62, 1.05, -0.65);
-  for (let i = 0; i < 7; i++) periscope(K, turret, -0.62 + Math.sin(i * 0.9) * 0.42, 1.18, -0.65 + Math.cos(i * 0.9) * 0.42, i * 0.9);
-  part(K, model, turret, 'hatch', g => { cyl(g, 0.3, 0.09, M.dark, 0, 0, 0); box(g, 0.25, 0.06, 0.07, M.steel, 0, 0.08, 0); }, -0.62, 1.2, -0.65);
-  part(K, model, turret, 'hatch', g => cyl(g, 0.36, 0.09, M.dark, 0, 0, 0), 0.65, 1.04, -0.6);
-  part(K, model, turret, 'sight', g => { box(g, 0.46, 0.34, 0.5, M.paint, 0, 0, 0); box(g, 0.3, 0.2, 0.03, M.glass, 0, 0, 0.27); }, -0.75, 1.15, 0.35);
-  for (const s of [-1, 1]) {
-    smokeLaunchers(K, turret, s * 1.42, 0.55, 0.35);
-    part(K, model, turret, 'antenna', g => { cyl(g, 0.05, 0.2, M.black, 0, 0.1, 0); cyl(g, 0.012, 1.9, M.black, 0, 1.1, 0, 0, 0, 0, 0.018, 6); }, s * 1.05, 0.95, -2.5);
-  }
-  const gun = group(turret, 0, 0.52, leo ? 1.45 : 1.75), len = spec.barrel;
-  model.gun = gun;
-  box(gun, 0.95, 0.62, 0.7, M.paint, 0, 0, 0);
-  cyl(gun, 0.2, 1.1, M.dark, 0, 0, 0.85, HALF);
-  cyl(gun, 0.115, len, M.paint, 0, 0, len / 2 + 0.4, HALF, 0, 0, 0.135);
-  cyl(gun, 0.2, 0.85, M.paint, 0, 0, len * 0.6, HALF);
-  cyl(gun, 0.14, 0.22, M.dark, 0, 0, len + 0.35, HALF);
-  cyl(gun, 0.085, 0.04, M.black, 0, 0, len + 0.48, HALF);
-  cyl(gun, 0.045, 1.1, M.black, 0.55, 0.05, 0.75, HALF);
-  model.muzzles = [{ o: marker(gun, 0, 0, len + 0.55), kind: 'main' }, { o: marker(gun, 0.55, 0.05, 1.35), kind: 'main' }, { ...pintle(K, turret, -0.62, 1.15, -0.1), kind: 'pintle' }];
-  zone(model, 'hull', 3.2, 1.25, 7.8, 0, 1.15, 0); zone(model, 'turret', 3, 1.15, 4.6, 0, 2.35, -0.7);
-  for (const s of [-1, 1]) zone(model, 'track', 0.75, 1.3, 7.8, s * 1.75, 0.65, 0);
-  Object.assign(model, { hl: 3.9, hw: 2.05, wheelbase: 5.5 });
-}
-
-function wheeled(K, model, spec) {
-  const { M, box, cyl, hull, group, marker } = K, { body } = model, lav = spec.axles === 4, k = spec.small ? 0.86 : 1;
-  const r = lav ? 0.64 : spec.small ? 0.62 : 0.74;
-  let turretPos;
-  if (lav) {
-    hull(body, [[-3.7, 1.0], [-3.75, 2.3], [-3.4, 2.42], [1.2, 2.42], [2.1, 2.22], [3.85, 1.65], [3.8, 1.3], [3.1, 0.8], [-3.35, 0.78]], 2.55, M.paint, 0, 0, 0, 0.13);
-    hull(body, [[-3.7, 1.45], [-3.7, 1.75], [3.2, 1.75], [3.75, 1.5], [3.5, 1.35]], 2.9, M.paint);
-    [2.55, 0.95, -0.9, -2.45].forEach((z, i) => {
-      for (const s of [-1, 1]) {
-        wheel(K, model, model.group, s * 1.38, r, z, r, 0.5, i === 0 ? 1 : i === 1 ? 0.55 : 0);
-        box(body, 0.6, 0.08, 1.45, M.dark, s * 1.43, r * 2 + 0.13, z);
-        box(body, 0.56, 0.28, 0.05, M.rubber, s * 1.43, r * 2 - 0.1, z - 0.76);
-      }
-    });
-    for (const s of [-1, 1]) {
-      for (let i = 0; i < 4; i++) part(K, model, body, 'panel', g => { box(g, 0.16, 0.42, 1.15, M.dark, 0, 0, 0); box(g, 0.02, 0.05, 0.9, M.steel, s * 0.09, 0.12, 0); }, s * 1.3, 2.05, -2.9 + i * 1.22);
-      headlight(K, body, s * 0.95, 1.72, 3.5);
-      part(K, model, body, 'mirror', g => { cyl(g, 0.02, 0.5, M.black, 0, 0.2, 0, 0, 0, -s * 0.4); box(g, 0.09, 0.3, 0.18, M.black, s * 0.15, 0.45, 0); }, s * 1.25, 2.1, 2.5);
-    }
-    // rear ramp, exhaust and driver's hatch
-    box(body, 1.5, 1.2, 0.08, M.dark, 0, 1.6, -3.78); box(body, 0.5, 0.06, 0.08, M.steel, 0, 1.9, -3.84);
-    cyl(body, 0.16, 1.4, M.black, -1.28, 2.05, 0.2, HALF);
-    part(K, model, body, 'hatch', g => cyl(g, 0.34, 0.1, M.dark, 0, 0, 0), 0.6, 2.4, 1.15);
-    for (const a of [-0.7, 0, 0.7]) periscope(K, body, 0.6 + Math.sin(a) * 0.44, 2.46, 1.15 + Math.cos(a) * 0.44, a);
-    turretPos = [0, 2.44, -0.6];
-  } else {
-    const sc = pts => pts.map(([z, y]) => [z * k, y * k]);
-    hull(body, sc([[-2.85, 1.05], [-2.85, 1.95], [2.9, 1.8], [2.95, 1.1], [2.1, 0.8], [-2.2, 0.8]]), 2.35 * k, M.paint);
-    hull(body, sc([[-2.8, 1.9], [-2.6, 2.75], [0.65, 2.8], [1.35, 1.92]]), 2.25 * k, M.paint, 0, 0, 0, 0.14);
-    for (const s of [-1, 1]) {
-      for (const z of [-1.4, -0.2]) part(K, model, body, 'door', g => {
-        box(g, 0.07, 1.25 * k, 1.05 * k, M.paint, 0, 0, 0); box(g, 0.03, 0.42 * k, 0.7 * k, M.glass, s * 0.045, 0.3 * k, 0);
-        box(g, 0.05, 0.06, 0.18, M.black, s * 0.05, -0.1, -0.32);
-      }, s * 1.12 * k, 2.0 * k, (z + 0.2) * k);
-      for (const [z, steer] of [[1.95, 1], [-1.9, 0]]) {
-        wheel(K, model, model.group, s * 1.33 * k, r, z * k, r, 0.56, steer);
-        hull(body, [[-0.95, 0], [-0.6, 0.3], [0.6, 0.3], [0.95, 0], [0.75, 0], [0.5, 0.18], [-0.5, 0.18], [-0.75, 0]], 0.65, M.dark, s * 1.3 * k, r * 1.75, z * k);
-      }
-      headlight(K, body, s * 0.85 * k, 1.5 * k, 2.98 * k);
-      box(body, 0.08, 0.3, 0.2, M.red, s * 1.05 * k, 1.6 * k, -2.88 * k);
-      part(K, model, body, 'mirror', g => { cyl(g, 0.02, 0.45, M.black, s * 0.15, 0, 0, 0, 0, HALF); box(g, 0.1, 0.42, 0.22, M.black, s * 0.4, 0, 0); }, s * 1.15 * k, 2.25 * k, 1.25 * k);
-      box(body, 0.3, 0.1, 2.0 * k, M.dark, s * 1.28 * k, 0.75, 0.05);
-    }
-    for (const s of [-1, 1]) { // split armoured windscreen on the sloped face
-      const w = group(body, s * 0.48 * k, 2.38 * k, 1.01 * k); w.rotation.x = -0.67;
-      box(w, 0.86 * k, 0.5 * k, 0.05, M.black, 0, 0, 0.02); box(w, 0.76 * k, 0.4 * k, 0.02, M.glass, 0, 0, 0.05);
-    }
-    for (let i = 0; i < 6; i++) box(body, 1.2 * k, 0.05, 0.05, M.black, 0, (1.2 + i * 0.09) * k, 2.98 * k);
-    part(K, model, body, 'panel', g => { box(g, 2.3 * k, 0.28, 0.25, M.black, 0, 0, 0); for (const x of [-0.8, 0.8]) box(g, 0.12, 0.18, 0.2, M.steel, x * k, 0, 0.18); }, 0, 1.0 * k, 3.02 * k);
-    part(K, model, body, 'panel', g => { cyl(g, r * 0.85, 0.42, M.rubber, 0, 0, 0, HALF, 0, 0, r * 0.85, 20); cyl(g, r * 0.4, 0.46, M.dark, 0, 0, 0, HALF); }, 0, 1.9 * k, -3.05 * k);
-    cyl(body, 0.1, 1.5, M.black, -1.22 * k, 1.95 * k, 2.0 * k, HALF);
-    turretPos = [0, 2.82 * k, -0.45];
-  }
-  const turret = group(body, ...turretPos); model.turret = turret; model.turretPart = turret;
-  const gun = group(turret, 0, 0, 0); model.gun = gun;
-  const len = spec.barrel;
-  if (spec.rws) { // remote weapon station
-    cyl(turret, 0.6, 0.18, M.dark, 0, 0.08, 0);
-    for (const s of [-1, 1]) box(turret, 0.12, 0.62, 0.4, M.dark, s * 0.28, 0.45, 0);
-    gun.position.set(0, 0.68, 0);
-    box(gun, 0.26, 0.28, 0.85, M.black, 0, 0, 0.05); cyl(gun, 0.05, len, M.black, 0, 0, len / 2 + 0.45, HALF); cyl(gun, 0.07, 0.2, M.steel, 0, 0, len + 0.4, HALF);
-    box(gun, 0.24, 0.34, 0.4, M.paint, -0.28, -0.04, -0.05);
-    part(K, model, gun, 'sight', g => { box(g, 0.3, 0.3, 0.34, M.dark, 0, 0, 0); box(g, 0.2, 0.14, 0.02, M.glass, 0, 0.03, 0.18); }, 0.5, 0.08, 0.05);
-    for (const s of [-1, 1]) smokeLaunchers(K, turret, s * 0.75, 0.2, -0.1);
-  } else {
-    hull(turret, [[-1.35, 0], [-1.45, 0.7], [0.5, 0.8], [1.25, 0.45], [1.15, 0]], 1.75, M.paint, 0, 0, 0, 0.2);
-    for (const s of [-1, 1]) {
-      part(K, model, turret, 'launcher', g => { box(g, 0.34, 0.4, 1.15, M.dark, 0, 0, 0); for (const y of [-0.09, 0.09]) cyl(g, 0.08, 0.04, M.black, 0, y, 0.59, HALF); }, s * 1.12, 0.45, -0.25);
-      smokeLaunchers(K, turret, s * 0.86, 0.35, 0.6);
-    }
-    cyl(turret, 0.34, 0.12, M.dark, -0.42, 0.82, -0.5);
-    part(K, model, turret, 'sight', g => { box(g, 0.36, 0.34, 0.36, M.paint, 0, 0, 0); box(g, 0.24, 0.18, 0.02, M.glass, 0, 0, 0.19); }, 0.5, 0.95, 0.1);
-    gun.position.set(0, 0.38, 1.05);
-    box(gun, 0.42, 0.34, 0.6, M.dark, 0, 0, 0);
-    cyl(gun, 0.06, len, M.black, 0, 0, len / 2 + 0.2, HALF, 0, 0, 0.085); cyl(gun, 0.085, 0.22, M.black, 0, 0, len + 0.25, HALF);
-    cyl(gun, 0.03, 0.6, M.black, 0.3, 0.02, 0.55, HALF);
-  }
-  for (const s of [-1, 1]) part(K, model, body, 'antenna', g => { cyl(g, 0.05, 0.2, M.black, 0, 0.1, 0); cyl(g, 0.012, 1.7, M.black, 0, 1, 0, 0, 0, 0, 0.018, 6); }, s * 0.9 * k, lav ? 2.4 : 2.75 * k, lav ? -3.3 : -2.3 * k);
-  const tipZ = spec.rws ? len + 0.55 : len + 0.4;
-  let missile;
-  if (spec.rws && spec.guns.includes('tow')) { // missile tube beside the weapon station
-    cyl(gun, 0.13, 1.2, M.paint, 0.62, -0.05, 0.1, HALF); cyl(gun, 0.14, 0.08, M.black, 0.62, -0.05, 0.72, HALF);
-    missile = { o: marker(gun, 0.62, -0.05, 0.8), kind: 'main' };
-  } else if (!spec.rws) missile = { o: marker(turret, 1.12, 0.45, 0.4), kind: 'launcher' };
-  model.muzzles = [{ o: marker(gun, 0, 0, tipZ), kind: 'main' }, { o: marker(gun, spec.rws ? -0.28 : 0.3, 0.02, spec.rws ? 0.35 : 0.95), kind: 'main' }, { ...pintle(K, turret, lav ? -0.42 : 0.52, lav ? 0.86 : 0.05, lav ? -0.5 : -0.35), kind: 'pintle' }];
-  if (spec.guns[2] === 'tow') model.muzzles[2] = missile;
-  const top = lav ? 2.4 : 2.8 * k, hl = lav ? 3.8 : 3.05 * k, hw = lav ? 1.65 : 1.65 * k;
-  zone(model, 'hull', 2.6, top - 0.8, hl * 2, 0, (top + 0.8) / 2, 0); zone(model, 'turret', 2.2, 1.1, 2.4, 0, top + 0.55, -0.4);
-  for (const s of [-1, 1]) zone(model, 'track', 0.6, r * 2, hl * 2 - 0.4, s * (hw - 0.28), r, 0);
-  Object.assign(model, { hl, hw, wheelbase: lav ? 4.6 : 3.85 * k });
 }
 
 function helicopter(K, model, spec) {
@@ -372,45 +142,233 @@ function helicopter(K, model, spec) {
   Object.assign(model, { hl: 4 * k, hw: 2.4 * k, wheelbase: 0 });
 }
 
+
+// ---------- textured models ----------
+// A private copy of a loaded model, so parts can be tinted, moved and torn off.
+function instance(name, tint) {
+  const root = MODELS[name].clone(true), mats = new Map();
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    if (!mats.has(o.material)) {
+      const m = o.material.clone();
+      if (tint && !/Tyre|Steel|Lens|Lamp|Glass|Track|Decal/.test(m.name)) m.color.multiply(new THREE.Color(...tint));
+      if (m.name === 'Track' && m.map) { m.map = m.map.clone(); m.map.wrapS = m.map.wrapT = THREE.RepeatWrapping; }
+      mats.set(o.material, m);
+    }
+    o.material = mats.get(o.material);
+  });
+  return { root, mats: [...mats.values()] };
+}
+const blank = (root, body) => ({ group: root, body, wheels: [], tracks: [], rotors: [], parts: [], boxes: [], muzzles: [], pylons: [] });
+// Height of the top surface of `node` at a point, for mounting extra equipment
+function topOf(model, node, x, z, fallback) {
+  model.group.updateMatrixWorld(true);
+  const hit = new THREE.Raycaster(new V(x, 20, z), new V(0, -1, 0)).intersectObject(node, true)[0];
+  return hit ? hit.point.y : fallback;
+}
+// Put each wheel on a pivot so it can steer and spin
+function rigWheels(model, wheels, steering) {
+  for (const w of wheels) {
+    const pivot = new THREE.Group();
+    pivot.position.copy(w.position);
+    model.group.add(pivot);
+    pivot.add(w); w.position.set(0, 0, 0);
+    const side = Math.sign(pivot.position.x) || 1;
+    model.wheels.push({ pivot, spin: w, r: pivot.position.y, steer: steering(pivot.position), side });
+    model.parts.push({ obj: pivot, kind: 'wheel' });
+  }
+}
+// Slices of the shell that can be blown off: [kind, test(point)]
+function cutParts(model, node, regions) {
+  for (const [kind, test] of regions) {
+    const piece = carve(model.group, node, test);
+    if (piece) model.parts.push({ obj: piece, kind });
+  }
+}
+const slab = (x0, x1, y0, y1, z0, z1) => p => p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1 && p.z >= z0 && p.z <= z1;
+const bounds = obj => new THREE.Box3().setFromObject(obj);
+
+function tow(K, model, parent, x, y, z) {
+  K.cyl(parent, 0.14, 1.3, K.M.dark, x, y, z, HALF);
+  K.cyl(parent, 0.12, 0.06, K.M.black, x, y, z + 0.66, HALF);
+  return { o: K.marker(parent, x, y, z + 0.75), kind: 'launcher' };
+}
+function remoteStation(K, model, x, y, z, barrel) {
+  const turret = K.group(model.body, x, y, z);
+  K.cyl(turret, 0.55, 0.18, K.M.dark, 0, 0.08, 0);
+  for (const s of [-1, 1]) K.box(turret, 0.12, 0.62, 0.4, K.M.dark, s * 0.28, 0.45, 0);
+  const gun = K.group(turret, 0, 0.68, 0);
+  K.box(gun, 0.26, 0.28, 0.85, K.M.black, 0, 0, 0.05);
+  K.cyl(gun, 0.05, barrel, K.M.black, 0, 0, barrel / 2 + 0.45, HALF);
+  K.cyl(gun, 0.07, 0.2, K.M.steel, 0, 0, barrel + 0.4, HALF);
+  K.box(gun, 0.24, 0.34, 0.4, K.M.paint, -0.28, -0.04, -0.05);
+  Object.assign(model, { turret, gun, turretPart: turret });
+  optimize(turret);
+  return { main: { o: K.marker(gun, 0, 0, barrel + 0.55), kind: 'main' }, second: { o: K.marker(gun, -0.28, 0.02, 0.35), kind: 'main' } };
+}
+
+const TINTS = {
+  leopard: [0.52, 0.66, 0.42], abrams: null, lav6: null, stryker: [1.45, 1.35, 1.05],
+  tapv: [0.6, 0.72, 0.48], matv: null, jltv: null,
+};
+
+function tank(K, model, spec, root) {
+  const hull = root.getObjectByName('Hull'), turret = root.getObjectByName('Turret'), gun = root.getObjectByName('Gun');
+  Object.assign(model, { turret, gun, turretPart: turret });
+  for (const s of [-1, 1]) {
+    for (let i = 0; i < 4; i++) cutParts(model, hull, [['panel', p => p.x * s > 1.72 && p.y > 0.95 && p.y < 1.75 && p.z >= -3.6 + i * 1.75 && p.z < -1.85 + i * 1.75]]);
+    cutParts(model, hull, [['stowage', slab(s > 0 ? 0.4 : -2.1, s > 0 ? 2.1 : -0.4, 1.5, 3, -3.9, -3)], ['mirror', slab(s > 0 ? 0.9 : -1.8, s > 0 ? 1.8 : -0.9, 1.45, 2.2, 3.2, 3.9)]]);
+    cutParts(model, turret, [['stowage', p => p.x * s > 0.9 && p.z < -2.2 && p.y < 3.2], ['antenna', p => p.x * s > 0.3 && p.y > 3.25 && p.z < -1.4]]);
+  }
+  for (const m of model.group.userData.mats) if (m.name === 'Track' && m.map) model.tracks.push({ mat: m, side: 0 });
+  const roof = turret.worldToLocal(new V(-0.65, topOf(model, turret, -0.65, -0.9, 2.9), -0.9));
+  model.muzzles = [
+    { o: K.marker(gun, 0, 0, 4.75), kind: 'main' },
+    { o: K.marker(gun, 0.34, 0.06, 0.75), kind: 'main' },
+    { ...pintle(K, turret, roof.x, roof.y - 0.1, roof.z), kind: 'pintle' },
+  ];
+  K.cyl(gun, 0.045, 0.8, K.M.black, 0.34, 0.06, 0.35, HALF); // coaxial barrel
+  zone(model, 'hull', 3.3, 1.3, 7.7, 0, 1.15, 0); zone(model, 'turret', 3, 1.2, 4.6, 0, 2.35, -0.7);
+  for (const s of [-1, 1]) zone(model, 'track', 0.75, 1.3, 7.7, s * 1.7, 0.65, 0);
+  Object.assign(model, { hl: 3.9, hw: 2.05, wheelbase: 5.5 });
+}
+
+function apc(K, model, spec, root) {
+  const hull = root.getObjectByName('Hull'), turret = root.getObjectByName('Turret'), gun = root.getObjectByName('Gun');
+  Object.assign(model, { turret, gun, turretPart: turret });
+  const wheels = root.children.flatMap(c => [c, ...c.children]).filter(o => /^Wheel_/.test(o.name));
+  rigWheels(model, wheels, p => p.z > 2 ? 1 : p.z > 0.8 ? 0.55 : 0);
+  for (const s of [-1, 1]) {
+    for (let i = 0; i < 4; i++) cutParts(model, hull, [['panel', p => p.x * s > 1.05 && p.y > 1.35 && p.y < 2.35 && p.z >= -3.2 + i * 1.5 && p.z < -1.7 + i * 1.5]]);
+    cutParts(model, hull, [['antenna', p => p.x * s > 0.3 && p.y > 3 && p.z < -1.5], ['stowage', p => p.x * s > 0.2 && p.y > 2.3 && p.z < -2.2]]);
+  }
+  const main = { o: K.marker(gun, 0, 0, 2.28), kind: 'main' }, second = { o: K.marker(gun, 0.17, 0.02, 0.9), kind: 'main' };
+  model.muzzles = [main, second];
+  if (spec.guns[2] === 'tow') model.muzzles.push(tow(K, model, turret, 1.05, 0.35, 0));
+  optimize(turret);
+  zone(model, 'hull', 2.7, 1.6, 7.9, 0, 1.6, 0); zone(model, 'turret', 2, 0.9, 2.4, 0, 2.75, -0.2);
+  for (const s of [-1, 1]) zone(model, 'track', 0.6, 1.2, 6.6, s * 1.25, 0.6, 0);
+  Object.assign(model, { hl: 4, hw: 1.5, wheelbase: 4.6 });
+}
+
+function mrap(K, model, spec, root) {
+  const hull = root.getObjectByName('Hull'), turret = root.getObjectByName('Turret'), gun = root.getObjectByName('Gun');
+  Object.assign(model, { turret, gun, turretPart: turret });
+  const wheels = root.children.flatMap(c => [c, ...c.children]).filter(o => /^Wheel_/.test(o.name));
+  rigWheels(model, wheels, p => p.z > 0 ? 1 : 0);
+  for (const s of [-1, 1]) {
+    cutParts(model, hull, [
+      ['door', p => p.x * s > 1 && p.y > 1.4 && p.y < 2.75 && p.z > 0 && p.z < 1.3],
+      ['door', p => p.x * s > 1 && p.y > 1.4 && p.y < 2.75 && p.z > -1.4 && p.z < 0],
+      ['panel', p => p.x * s > 0.6 && p.y < 1.9 && p.z > 2.9],
+      ['mirror', p => p.x * s > 1.3 && p.y > 2 && p.z > 0.6],
+      ['antenna', p => p.x * s > 0.2 && p.y > 3.2 && p.z < -2],
+    ]);
+  }
+  model.muzzles = [
+    { o: K.marker(gun, 0.07, 0, 0.95), kind: 'main' },
+    { o: K.marker(gun, -0.14, 0.02, 0.5), kind: 'main' },
+    { ...pintle(K, model.body, 0.5, topOf(model, hull, 0.5, -2, 3) - 0.1, -2), kind: 'pintle' },
+  ];
+  zone(model, 'hull', 2.6, 2.2, 7.4, 0, 1.9, 0); zone(model, 'turret', 1.5, 1, 1.8, 0, 3.4, -0.6);
+  for (const s of [-1, 1]) zone(model, 'track', 0.55, 1.2, 6, s * 1.15, 0.6, 0);
+  Object.assign(model, { hl: 3.7, hw: 1.5, wheelbase: 4.4 });
+}
+
+function jltv(K, model, spec, root) {
+  const body = root.getObjectByName('body'), wheels = root.children.filter(o => /^wheel/.test(o.name));
+  rigWheels(model, wheels, p => p.z > 0 ? 1 : 0);
+  for (const s of [-1, 1]) {
+    cutParts(model, body, [
+      ['door', p => p.x * s > 0.9 && p.y > 1 && p.y < 2.3 && p.z > -0.2 && p.z < 0.9],
+      ['door', p => p.x * s > 0.9 && p.y > 1 && p.y < 2.3 && p.z > -1.2 && p.z < -0.2],
+      ['panel', p => p.x * s > 0.6 && p.y < 1.9 && p.z > 2.4],
+    ]);
+  }
+  cutParts(model, body, [['stowage', p => p.z < -2.5 && p.y > 1]]);
+  const { main, second } = remoteStation(K, model, 0, topOf(model, body, 0, -0.2, 2.6) - 0.15, -0.2, spec.barrel);
+  model.muzzles = [main, second, tow(K, model, model.gun, 0.55, -0.05, 0.1)];
+  zone(model, 'hull', 2.4, 1.9, 6, 0, 1.55, 0); zone(model, 'turret', 1.3, 1, 1.6, 0, 3, -0.2);
+  for (const s of [-1, 1]) zone(model, 'track', 0.55, 1.2, 5, s * 1.05, 0.6, 0);
+  Object.assign(model, { hl: 3.05, hw: 1.3, wheelbase: 3.55 });
+}
+
+// Apache and Griffon. The airframe is dropped so the origin sits mid-fuselage.
+function gunship(K, model, spec, root) {
+  const apache = spec.id === 'apache';
+  const frame = K.group(model.body, 0, apache ? -2.9 : -2.4, 0);
+  frame.add(root);
+  const airframe = root.getObjectByName('body'), main = root.getObjectByName('rotor'), tail = root.getObjectByName('tailrotor');
+  model.rotors.push({ r: main, axis: 'y' }, { r: tail, axis: 'x' });
+  model.parts.push({ obj: main, kind: 'blade' }, { obj: tail, kind: 'tailblade' });
+  for (const [kind, test] of [['tail', p => p.z < -3.6], ['pod', p => p.x > 1.9 && p.z > -1.5 && p.z < 3 && p.y < 4], ['missiles', p => p.x < -1.9 && p.z > -1.5 && p.z < 3 && p.y < 4], ['sensor', p => p.z > 5.6]]) {
+    const piece = carve(root, airframe, test);
+    if (piece) model.parts.push({ obj: piece, kind });
+  }
+  // the tail takes its rotor with it
+  const boom = model.parts.find(q => q.kind === 'tail');
+  if (boom) { boom.obj.updateMatrixWorld(true); root.updateMatrixWorld(true); boom.obj.attach(tail); }
+  // weapon mounts: [x, y, z] of the chin gun and of the rocket and missile stations
+  const chin = apache ? [0, 1.75, 4.6] : [0, 1.05, 5.3], podAt = apache ? [2.7, 2.55, 1] : [2.25, 1.9, 0.2], outer = apache ? 3.7 : 2.9;
+  if (!apache) for (const s of [-1, 1]) {
+    K.box(frame, 1.9, 0.12, 0.6, K.M.paint, s * 2, 2.15, 0.2);
+    K.cyl(frame, 0.3, 1.5, K.M.dark, s * podAt[0], podAt[1], podAt[2], HALF);
+    K.cyl(frame, 0.27, 0.04, K.M.black, s * podAt[0], podAt[1], podAt[2] + 0.77, HALF);
+    for (const dy of [0, -0.25]) K.cyl(frame, 0.085, 1.45, K.M.dark, s * outer, podAt[1] + dy, podAt[2], HALF);
+  }
+  const turret = K.group(frame, ...chin);
+  K.cyl(turret, 0.24, 0.3, K.M.dark, 0, 0, 0);
+  const gun = K.group(turret, 0, -0.26, 0);
+  K.box(gun, 0.28, 0.28, 0.5, K.M.black, 0, 0, 0);
+  for (let i = 0; i < 6; i++) K.cyl(gun, 0.028, 1.35, K.M.black, Math.cos(i * 1.047) * 0.07, Math.sin(i * 1.047) * 0.07, 0.9, HALF, 0, 0, 0.028, 8);
+  Object.assign(model, { turret, gun });
+  const station = x => { const pylon = K.group(frame, x, podAt[1], podAt[2]); return { o: K.marker(pylon, 0, 0, 1.1), kind: 'pod', pylon }; };
+  model.muzzles = [{ o: K.marker(gun, 0, 0, 1.65), kind: 'main' }, station(podAt[0]), station(-podAt[0])];
+  zone(model, 'hull', 2.8, 3.4, 8.6, 0, 0.2, 1.4); zone(model, 'wing', 2 * outer + 0.8, 1.1, 2, 0, -0.2, podAt[2]);
+  zone(model, 'tail', 1, 2.2, 6, 0, 0.4, -5); zone(model, 'rotor', 11, 0.6, 11, 0, apache ? 5.4 : 3.6, apache ? 0.75 : 1.5);
+  Object.assign(model, { hl: 7, hw: apache ? 4.4 : 2.9, wheelbase: 0 });
+}
+
+const BUILDERS = { leopard: ['tank', tank], abrams: ['tank', tank], lav6: ['apc', apc], stryker: ['apc', apc], tapv: ['mrap', mrap], matv: ['mrap', mrap], jltv: ['jltv', jltv], apache: ['apache', gunship], griffon: ['huey', gunship] };
+
 export function buildModel(spec) {
   const K = kit(spec.color);
   const group = new THREE.Group(), body = K.group(group);
-  const model = { spec, group, body, wheels: [], tracks: [], rotors: [], parts: [], boxes: [], muzzles: [], pylons: [] };
-  (spec.kind === 'tank' ? tank : spec.kind === 'wheeled' ? wheeled : helicopter)(K, model, spec);
-  optimize(group);
+  const model = { spec, ...blank(group, body) };
+  const [name, builder] = BUILDERS[spec.id] || [];
+  if (!name) { helicopter(K, model, spec); optimize(group); return model; }
+  const tint = spec.id === 'apache' ? [0.5, 0.55, 0.42] : spec.id === 'griffon' ? [0.8, 0.82, 0.78] : TINTS[spec.id];
+  const { root, mats } = instance(name, tint);
+  group.userData.mats = mats;
+  if (spec.kind !== 'heli') body.add(root);
+  builder(K, model, spec, root);
   return model;
 }
 
 export function policeModel(swat) {
-  const K = kit(swat ? 0x1b1d22 : 0x14161b), { M, add, box, cyl, hull, group, marker } = K;
-  const root = new THREE.Group(), body = group(root);
-  const model = { group: root, body, wheels: [], tracks: [], rotors: [], parts: [], boxes: [], muzzles: [] };
-  const white = new THREE.MeshStandardMaterial({ color: 0xe9ebee, roughness: 0.3, metalness: 0.3 });
+  const K = kit(swat ? 0x1b1d22 : 0x14161b), { M, box } = K;
+  const group = new THREE.Group(), body = K.group(group), model = blank(group, body);
+  const { root, mats } = instance(swat ? 'swat' : 'police');
+  group.userData.mats = mats;
+  body.add(root);
+  const shell = root.getObjectByName('body');
+  rigWheels(model, root.children.filter(o => /^wheel/.test(o.name)), p => p.z > 0 ? 1 : 0);
+  const hl = swat ? 3.1 : 2.67, hw = swat ? 1.32 : 1.02, top = bounds(shell).max.y;
+  for (const s of [-1, 1]) cutParts(model, shell, [
+    ['door', p => p.x * s > hw * 0.72 && p.y > 0.45 && p.y < top * 0.68 && p.z > -0.1 && p.z < hl * 0.35],
+    ['door', p => p.x * s > hw * 0.72 && p.y > 0.45 && p.y < top * 0.68 && p.z > -hl * 0.45 && p.z < -0.1],
+    ['mirror', p => p.x * s > hw * 0.9 && p.y > top * 0.55 && p.z > 0.2 && p.z < hl * 0.5],
+  ]);
+  cutParts(model, shell, [['panel', p => p.z > hl * 0.52 && p.y > top * 0.5], ['panel', p => p.z > hl * 0.84], ['panel', p => p.z < -hl * 0.85]]);
+  // emergency lights that flash
   const red = new THREE.MeshBasicMaterial({ color: 0xff2020 }), blue = new THREE.MeshBasicMaterial({ color: 0x2060ff });
   model.lights = [red, blue];
-  if (swat) {
-    hull(body, [[-2.9, 0.75], [-2.9, 2.6], [1.4, 2.65], [2.1, 1.9], [3.3, 1.7], [3.35, 0.75]], 2.4, M.paint, 0, 0, 0, 0.08);
-    box(body, 2.42, 0.22, 4.2, white, 0, 1.55, -0.7);
-    const w = group(body, 0, 2.28, 1.77); w.rotation.x = -0.75; box(w, 1.9, 0.6, 0.05, M.glass, 0, 0, 0.04);
-    for (const s of [-1, 1]) for (const z of [0.6, -0.9]) box(body, 0.04, 0.45, 0.8, M.glass, s * 1.18, 2.1, z);
-  } else {
-    add(body, loft([[-2.4, 0.78, 0.5, 0.95], [-2.2, 0.95, 0.38, 1.05, 4], [0.9, 0.97, 0.36, 1.05, 4], [2.1, 0.92, 0.4, 0.9, 4], [2.42, 0.7, 0.48, 0.74]]), M.paint);
-    add(body, loft([[-1.55, 0.8, 1.0, 1.12, 4], [-0.95, 0.76, 1.0, 1.58, 4], [0.15, 0.76, 1.0, 1.6, 4], [1.05, 0.84, 1.0, 1.08, 4]]), M.glass);
-    box(body, 1.5, 0.08, 1.15, white, 0, 1.6, -0.4);
-    for (const s of [-1, 1]) part(K, model, body, 'door', g => box(g, 0.06, 0.62, 1.9, white, 0, 0, 0), s * 0.955, 0.76, -0.15);
-    part(K, model, body, 'panel', g => { for (const x of [-0.55, 0.55]) box(g, 0.08, 0.5, 0.08, M.black, x, 0, 0); box(g, 1.4, 0.08, 0.08, M.black, 0, 0.18, 0); }, 0, 0.68, 2.5);
-  }
-  const y = swat ? 2.75 : 1.72;
-  part(K, model, body, 'lightbar', g => { box(g, 1.3, 0.07, 0.34, M.black, 0, 0, 0); box(g, 0.5, 0.16, 0.3, red, -0.36, 0.11, 0); box(g, 0.5, 0.16, 0.3, blue, 0.36, 0.11, 0); }, 0, y, -0.3);
-  for (const s of [-1, 1]) {
-    for (const [z, steer] of [[swat ? 2.2 : 1.5, 1], [swat ? -1.8 : -1.5, 0]]) wheel(K, model, root, s * (swat ? 1.15 : 0.9), swat ? 0.55 : 0.39, z, swat ? 0.55 : 0.39, swat ? 0.42 : 0.28, steer);
-    headlight(K, body, s * 0.65, swat ? 1.3 : 0.74, swat ? 3.35 : 2.34);
-    box(body, 0.34, 0.14, 0.06, M.red, s * 0.65, swat ? 1.3 : 0.85, swat ? -2.93 : -2.38);
-  }
-  const hl = swat ? 3.35 : 2.45, hw = swat ? 1.3 : 1;
-  zone(model, 'hull', hw * 2, swat ? 2.2 : 1.3, hl * 2, 0, swat ? 1.6 : 1, 0);
+  const y = topOf(model, shell, 0.2, swat ? 0.3 : -0.25, top) + 0.06;
+  const bar = K.group(body, 0, y, swat ? 0.3 : -0.25);
+  box(bar, 1.2, 0.06, 0.3, M.black, 0, 0, 0); box(bar, 0.45, 0.13, 0.27, red, -0.33, 0.08, 0); box(bar, 0.45, 0.13, 0.27, blue, 0.33, 0.08, 0);
+  model.parts.push({ obj: bar, kind: 'lightbar' });
+  zone(model, 'hull', hw * 2, swat ? 2.6 : 1.4, hl * 2, 0, swat ? 1.7 : 0.95, 0);
   for (const s of [-1, 1]) zone(model, 'track', 0.4, 0.9, hl * 2 - 0.4, s * (hw - 0.1), 0.45, 0);
-  Object.assign(model, { hl, hw, wheelbase: swat ? 4 : 3 });
-  optimize(root);
+  Object.assign(model, { hl, hw, wheelbase: swat ? 3.5 : 2.95 });
   return model;
 }
