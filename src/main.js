@@ -26,17 +26,40 @@ const BOUNDS = { x: 830, z: 900 };
 const renderer = new THREE.WebGLRenderer({ canvas: $('game'), antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.15;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0xb9c8d6, 350, 1700);
-const camera = new THREE.PerspectiveCamera(65, 1, 0.5, 4000);
-scene.add(new THREE.Mesh(new THREE.SphereGeometry(3000, 24, 12), new THREE.ShaderMaterial({
-  side: THREE.BackSide, depthWrite: false, fog: false,
+scene.fog = new THREE.FogExp2(0xb4bfca, 0.00125);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.5, 4000);
+const SUN = new V(180, 240, 150).normalize();
+const skyMaterial = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false, uniforms: { sun: { value: SUN } },
   vertexShader: 'varying vec3 p; void main(){ p=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
-  fragmentShader: 'varying vec3 p; void main(){ float h=max(0.,normalize(p).y); gl_FragColor=vec4(mix(vec3(.55,.66,.76),vec3(.13,.30,.58),pow(h,.6)),1.); \n#include <colorspace_fragment>\n }',
-})));
-scene.add(new THREE.HemisphereLight(0xdbe8ff, 0x9a8f80, 2.6));
-const sun = new THREE.DirectionalLight(0xfff0d8, 2.4);
+  fragmentShader: `uniform vec3 sun; varying vec3 p;
+    float hash(vec2 q){ return fract(sin(dot(q,vec2(127.1,311.7)))*43758.5453); }
+    float noise(vec2 q){ vec2 i=floor(q), f=fract(q); f=f*f*(3.-2.*f);
+      return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }
+    void main(){
+      vec3 d=normalize(p); float h=max(d.y,0.);
+      vec3 col=mix(vec3(.46,.52,.60), vec3(.10,.22,.44), pow(h,.55));
+      vec2 q=d.xz/(h+.12)*1.4; float n=0., a=.5;
+      for(int i=0;i<5;i++){ n+=a*noise(q); q*=2.03; a*=.5; }
+      col=mix(col, vec3(.72,.73,.76), smoothstep(.48,.78,n)*smoothstep(.01,.12,h)*.85);
+      float s=max(dot(d,sun),0.); col+=vec3(1.,.85,.6)*(pow(s,900.)*6.+pow(s,12.)*.18);
+      if(d.y<0.) col=mix(col, vec3(.16,.15,.14), smoothstep(0.,.15,-d.y));
+      gl_FragColor=vec4(col,1.);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`,
+});
+const sky = new THREE.Mesh(new THREE.SphereGeometry(3000, 32, 16), skyMaterial);
+scene.add(sky);
+// glass, paint and water reflect the sky
+const skyScene = new THREE.Scene(); skyScene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), skyMaterial));
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(skyScene, 0, 1, 1000).texture;
+scene.environmentIntensity = 0.9;
+scene.add(new THREE.HemisphereLight(0xc4d6f2, 0x6e6458, 1.1));
+const sun = new THREE.DirectionalLight(0xffe6c4, 3.4);
 sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.6;
 Object.assign(sun.shadow.camera, { left: -160, right: 160, top: 160, bottom: -160, near: 10, far: 900 });
 scene.add(sun, sun.target);
@@ -284,7 +307,10 @@ function updateShells(dt) {
 function updateCamera(dt) {
   const heli = player.flying;
   const dir = new V(Math.sin(look.yaw) * Math.cos(look.pitch), -Math.sin(look.pitch), Math.cos(look.yaw) * Math.cos(look.pitch));
-  const focus = player.pos.clone(); focus.y += heli ? 1 : 3.6;
+  const goal = player.pos.clone(); goal.y += heli ? 1 : 3.6;
+  if (!player.follow || player.follow.distanceTo(goal) > 25) player.follow = goal.clone();
+  else player.follow.lerp(goal, 1 - Math.exp(-dt * 11));
+  const focus = player.follow.clone();
   if (look.first) {
     camera.position.copy(focus).addScaledVector(new V(dir.x, 0, dir.z).normalize(), heli ? 4 : 1.5);
     camera.position.y += heli ? -1.4 : 0.6;
@@ -300,7 +326,7 @@ function updateCamera(dt) {
   shake *= Math.exp(-5 * dt);
   camera.position.x += rand(-shake, shake); camera.position.y += rand(-shake, shake);
   camera.lookAt(camera.position.clone().add(dir));
-  camera.fov = keys.KeyZ ? 30 : 65; camera.updateProjectionMatrix();
+  camera.fov += ((keys.KeyZ ? 28 : 60) - camera.fov) * Math.min(1, dt * 10); camera.updateProjectionMatrix();
   camera.updateMatrixWorld();
   // aim at whatever is under the crosshair, ignoring things behind the vehicle
   const skip = look.first ? 0 : camera.position.distanceTo(focus);
@@ -309,7 +335,7 @@ function updateCamera(dt) {
   player.aim.copy(hit ? hit.point : start.addScaledVector(dir, 800));
   model_visibility();
   sun.target.position.copy(player.pos); sun.target.position.y = 0;
-  sun.position.copy(sun.target.position).add(new V(180, 320, 140));
+  sun.position.copy(sun.target.position).addScaledVector(SUN, 400);
 }
 function model_visibility() { player.model.group.visible = !(look.first && player.flying); }
 
@@ -343,12 +369,12 @@ function drawHud() {
   for (const u of response.units) if (!u.dead) map.fillRect(u.pos.x - 7, u.pos.z - 7, 14, 14);
   for (const p of response.forces.list) if (p.state === 'advance' || p.state === 'shoot') map.fillRect(p.pos.x - 3, p.pos.z - 3, 6, 6);
   map.translate(player.pos.x, player.pos.z); map.rotate(-player.yaw);
-  map.fillStyle = '#ffd23f'; map.beginPath(); map.moveTo(0, 16); map.lineTo(9, -10); map.lineTo(-9, -10); map.fill();
+  map.fillStyle = '#fff'; map.beginPath(); map.moveTo(0, 16); map.lineTo(9, -10); map.lineTo(-9, -10); map.fill();
   map.restore();
-  $('stats').innerHTML = `Buildings levelled <b>${world.levelled}</b> · Wall sections destroyed <b>${world.panelsBroken}</b> · Cars wrecked <b>${traffic.wrecked}</b> · People knocked down <b>${peds.hit}</b>`;
+  $('stats').textContent = `Buildings levelled ${world.levelled} · Wall sections destroyed ${world.panelsBroken} · Cars wrecked ${traffic.wrecked} · People knocked down ${peds.hit}`;
   const frac = clamp(player.hp / player.spec.hp, 0, 1);
-  $('hp').style.width = `${frac * 100}%`; $('hp').style.background = frac > 0.5 ? '#6c6' : frac > 0.25 ? '#fa4' : '#f44';
-  $('wanted').innerHTML = response.level ? [1, 2, 3, 4, 5].map(i => `<i class="${i <= response.level ? 'on' : ''}"></i>`).join('') : '';
+  $('hp').style.width = `${frac * 100}%`; $('hp').style.background = frac > 0.5 ? '#d8d8d2' : frac > 0.25 ? '#d6a35c' : '#c8463c';
+  $('wanted').textContent = response.level ? `Response level ${response.level} of 5` : '';
   $('speed').textContent = player.flying ? `ALT ${Math.round(player.pos.y)} m · ${Math.round(player.vel.length() * 3.6)} km/h` : `${Math.round(Math.abs(player.speed) * 3.6)} km/h`;
   $('weapons').innerHTML = player.guns.map((w, i) => {
     const ready = w.cool <= 0 || w.reload < 0.5 && !(w.ammo && w.left <= 0);
@@ -377,6 +403,7 @@ function buildMenu() {
 }
 function markSelected() { for (const el of $('vehicles').children) el.classList.toggle('on', el.dataset.id === selected); }
 function show(id) {
+  if (id === 'help' && world) $('stats').hidden = !player;
   paused = !!id;
   for (const m of ['menu', 'help', 'dead']) $(m).hidden = m !== id;
   $('hud').hidden = !!id || !player;
@@ -446,8 +473,18 @@ document.addEventListener('pointerlockchange', () => {
 });
 
 // ---------- loop ----------
-let last = performance.now(), hudTime = 0, tally = 0;
+let last = performance.now(), hudTime = 0, tally = 0, slow = 0;
+// If the machine cannot keep up, trade resolution and then shadows for speed.
+function adapt(seconds) {
+  slow = seconds > 0.038 && !paused ? slow + seconds : Math.max(0, slow - seconds);
+  if (slow < 4) return;
+  slow = 0;
+  const ratio = renderer.getPixelRatio();
+  if (ratio > 0.75) { renderer.setPixelRatio(Math.max(0.75, ratio - 0.3)); resize(); }
+  else sun.castShadow = false;
+}
 function frame(now) {
+  adapt(Math.min((now - last) / 1000, 1));
   const dt = Math.min((now - last) / 1000, 0.05); last = now;
   if (player && !paused) step(dt);
   else if (!player) { // slow orbit behind the menu
@@ -462,7 +499,7 @@ function step(dt) {
   player.update(dt);
   updateShells(dt);
   peds.update(dt, player.pos);
-  traffic.update(dt, player.pos, player);
+  traffic.update(dt, player.pos, player, response.units.filter(u => u.type !== 'heli').map(u => ({ x: u.pos.x, z: u.pos.z, r: 2 })));
   response.update(dt, player);
   if (toastTimer > 0 && (toastTimer -= dt) <= 0) $('toast').style.opacity = 0;
   $('hurt').style.opacity = Math.max(0, $('hurt').style.opacity - dt * 1.5);
@@ -490,6 +527,7 @@ async function load() {
   world.onImpact = (p, r) => { peds.blast(p.x, p.y, p.z, r); traffic.blast(p.x, p.y, p.z, r); };
   traffic.onExplode = c => { peds.blast(c.pos.x, 1, c.pos.z, 4); peds.scare(c.pos.x, c.pos.z, 60); if (player) sound('boom', player.pos.distanceTo(c.pos)); };
   drawMapImage();
+  $('trafficCredit').textContent = data.traffic ? `Traffic volumes: ${data.traffic.credit}.` : 'Traffic volumes here are estimated from road type.';
   spawn = safeSpot(...city.spawn);
   buildMenu();
   $('loading').remove();

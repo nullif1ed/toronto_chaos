@@ -4,6 +4,18 @@ import { rand } from './util.js';
 const dummy = new THREE.Object3D();
 const col = new THREE.Color();
 
+// Lumpy alpha mask so smoke and dust do not look like soft discs
+function puffTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d');
+  for (let i = 0; i < 70; i++) {
+    const a = rand(0, 7), r = rand(0, 40), x = 64 + Math.cos(a) * r, y = 64 + Math.sin(a) * r, s = rand(8, 24);
+    const gr = g.createRadialGradient(x, y, 0, x, y, s); gr.addColorStop(0, 'rgba(255,255,255,.3)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(x - s, y - s, s * 2, s * 2);
+  }
+  return new THREE.CanvasTexture(c);
+}
+
 class Particles {
   constructor(scene, max, additive) {
     this.max = max; this.next = 0;
@@ -14,14 +26,18 @@ class Particles {
     g.setAttribute('pcolor', new THREE.BufferAttribute(this.col, 4));
     g.setAttribute('size', new THREE.BufferAttribute(this.size, 1));
     this.mat = new THREE.ShaderMaterial({
-      uniforms: { scale: { value: 600 } },
+      uniforms: { scale: { value: 600 }, puff: { value: additive ? null : puffTexture() }, soft: { value: additive ? 0 : 1 } },
       transparent: true, depthWrite: false,
       blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
       vertexShader: `attribute vec4 pcolor; attribute float size; uniform float scale; varying vec4 vC;
         void main(){ vC=pcolor; vec4 mv=modelViewMatrix*vec4(position,1.);
         gl_PointSize=min(size*scale/max(-mv.z,1.),700.); gl_Position=projectionMatrix*mv; }`,
-      fragmentShader: `varying vec4 vC; void main(){ float d=length(gl_PointCoord-.5)*2.;
-        if(d>1.) discard; gl_FragColor=vec4(vC.rgb, vC.a*(1.-d*d)); }`,
+      fragmentShader: `uniform sampler2D puff; uniform float soft; varying vec4 vC; void main(){ float d=length(gl_PointCoord-.5)*2.;
+        if(d>1.) discard; float a=soft>.5 ? texture2D(puff, gl_PointCoord).a : 1.-d*d;
+        vec3 rgb=vC.rgb*(soft>.5 ? 1.15-gl_PointCoord.y*.4 : 1.); gl_FragColor=vec4(rgb, vC.a*a);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        }`,
     });
     this.points = new THREE.Points(g, this.mat);
     this.points.frustumCulled = false;

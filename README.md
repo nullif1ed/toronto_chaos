@@ -29,6 +29,10 @@ helicopters as the damage grows. Their weapons damage your vehicle; you can dest
 ## Run locally
 No build step: `python3 -m http.server` and open http://localhost:8000.
 
+Traffic density comes from city open data (Toronto, Montréal, New York, Chicago);
+Ottawa and Vancouver are estimated from road type. Refresh counts with
+`node tools/fetch-traffic.mjs` after refreshing maps.
+
 Refresh the maps with `node tools/fetch-osm.mjs` (or name cities: `node tools/fetch-osm.mjs ottawa`).
 
 ## Credits
